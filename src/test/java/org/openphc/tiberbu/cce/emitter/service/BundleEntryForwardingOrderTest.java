@@ -86,6 +86,21 @@ class BundleEntryForwardingOrderTest {
     }
 
     @Test
+    @DisplayName("a verified Consent is forwarded at its verification time, not when it was proposed")
+    void verifiedConsentIsOrderedByVerificationDate() {
+        // Proposed at 13:30, verified at 13:40; the Observation sits between the two at 13:35.
+        List<BundleEntryResult> bundle = List.of(
+                entry(1, """
+                        {"resourceType":"Consent","id":"consent","status":"active",
+                         "dateTime":"2026-10-23T13:30:00Z",
+                         "verification":[{"verified":true,"verificationDate":"2026-10-23T13:40:00Z"}]}"""),
+                entry(2, """
+                        {"resourceType":"Observation","id":"temperature","effectiveDateTime":"2026-10-23T13:35:00Z"}"""));
+
+        assertThat(bundleEntryIndices(bundleEntryForwardingOrder.sortIntoForwardingOrder(bundle))).containsExactly(2, 1);
+    }
+
+    @Test
     @DisplayName("an entry without a clinical time is forwarded after every entry that has one")
     void entryWithoutClinicalTimeGoesLast() {
         List<BundleEntryResult> bundle = List.of(
