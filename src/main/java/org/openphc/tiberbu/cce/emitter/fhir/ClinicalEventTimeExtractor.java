@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -56,37 +57,44 @@ public class ClinicalEventTimeExtractor {
      * semantics rather than when the clinical act actually occurred, so it is always the last-resort
      * candidate in each type's list — tried only after every other field (including that same
      * Period's {@code start} bound, where present) has failed to resolve.
+     *
+     * <p>A Consent's {@code dateTime} is when it was proposed. Once verified, the same Consent also
+     * carries {@code verification[].verificationDate}, when the patient confirmed it, which is the time
+     * of the verification. So a verified Consent resolves to its verification date, and a proposed one,
+     * which has none, to its {@code dateTime}.
      */
     private static final Map<ResourceType, List<TimeCandidate>> CANDIDATES = Map.ofEntries(
             Map.entry(ResourceType.Observation, List.of(
-                    field("effectiveDateTime"), field("effectiveInstant"),
-                    periodStart("effectivePeriod"), field("issued"), periodEnd("effectivePeriod"))),
+                    path("effectiveDateTime"), path("effectiveInstant"),
+                    path("effectivePeriod.start"), path("issued"), path("effectivePeriod.end"))),
             Map.entry(ResourceType.Encounter, List.of(
-                    periodStart("period"), periodEnd("period"))),
+                    path("period.start"), path("period.end"))),
             Map.entry(ResourceType.EpisodeOfCare, List.of(
-                    periodStart("period"), periodEnd("period"))),
+                    path("period.start"), path("period.end"))),
             Map.entry(ResourceType.Procedure, List.of(
-                    field("performedDateTime"), periodStart("performedPeriod"), periodEnd("performedPeriod"))),
+                    path("performedDateTime"), path("performedPeriod.start"),
+                    path("performedPeriod.end"))),
             Map.entry(ResourceType.Immunization, List.of(
-                    field("occurrenceDateTime"))),
+                    path("occurrenceDateTime"))),
             Map.entry(ResourceType.MedicationAdministration, List.of(
-                    field("effectiveDateTime"), periodStart("effectivePeriod"), periodEnd("effectivePeriod"))),
+                    path("effectiveDateTime"), path("effectivePeriod.start"),
+                    path("effectivePeriod.end"))),
             Map.entry(ResourceType.MedicationDispense, List.of(
-                    field("whenHandedOver"), field("whenPrepared"))),
+                    path("whenHandedOver"), path("whenPrepared"))),
             Map.entry(ResourceType.MedicationRequest, List.of(
-                    field("authoredOn"))),
+                    path("authoredOn"))),
             Map.entry(ResourceType.Condition, List.of(
-                    field("onsetDateTime"), periodStart("onsetPeriod"), field("recordedDate"))),
+                    path("onsetDateTime"), path("onsetPeriod.start"), path("recordedDate"))),
             Map.entry(ResourceType.AllergyIntolerance, List.of(
-                    field("onsetDateTime"), field("recordedDate"), field("lastOccurrence"))),
+                    path("onsetDateTime"), path("recordedDate"), path("lastOccurrence"))),
             Map.entry(ResourceType.ServiceRequest, List.of(
-                    field("occurrenceDateTime"), field("authoredOn"), periodEnd("occurrencePeriod"))),
+                    path("occurrenceDateTime"), path("authoredOn"), path("occurrencePeriod.end"))),
             Map.entry(ResourceType.Consent, List.of(
-                    field("dateTime"))),
+                    path("verification.verificationDate"), path("dateTime"))),
             Map.entry(ResourceType.DiagnosticReport, List.of(
-                    field("effectiveDateTime"), field("issued"), periodEnd("effectivePeriod"))),
+                    path("effectiveDateTime"), path("issued"), path("effectivePeriod.end"))),
             Map.entry(ResourceType.Composition, List.of(
-                    field("date")))
+                    path("date")))
     );
 
     private final MeterRegistry meterRegistry;
@@ -148,33 +156,80 @@ public class ClinicalEventTimeExtractor {
         }
     }
 
-    private static TimeCandidate field(String name) {
-        return new TimeCandidate(name, null);
-    }
-
-    private static TimeCandidate periodEnd(String name) {
-        return new TimeCandidate(name, "end");
-    }
-
-    private static TimeCandidate periodStart(String name) {
-        return new TimeCandidate(name, "start");
+    private static TimeCandidate path(String fieldPath) {
+        return new TimeCandidate(fieldPath);
     }
 
     /**
-     * A single candidate location for a clinical time: a top-level {@code field}, optionally a
-     * {@code bound} ("end"/"start") when that field is a {@code Period}.
+     * A single candidate location for a clinical time: a dot-separated {@code fieldPath} from the top
+     * of the resource, such as {@code effectiveDateTime}, {@code period.start} or
+     * {@code verification.verificationDate}. An array met along the way is followed into each of its
+     * elements, and when the path leads to several dates the latest is taken. A source sends the whole
+     * resource again each time it changes, so the newest date is the act this event reports: a Consent
+     * verified a second time arrives with two verification entries, and this event is the second
+     * verification. Null when the path finds no date; {@code extract()} then tries the type's next
+     * candidate.
+     *
+     * <p>The comments in {@link #resolve} follow two examples.
+     * <pre>
+     * Ex 1: a Consent, path "verification.verificationDate"
+     *   { "verification": [
+     *       { "verificationDate": "2026-11-11T15:00:00Z" },
+     *       { "verificationDate": "2026-11-11T12:00:00Z" },
+     *       { "verified": false } ] }
+     *
+     * Ex 2: an Encounter, path "period.start"
+     *   { "period": { "start": "2026-11-11T10:00:00Z", "end": "2026-11-11T11:00:00Z" } }
+     * </pre>
      */
-    private record TimeCandidate(String field, String bound) {
-        OffsetDateTime resolve(JsonNode data, Function<String, OffsetDateTime> parser) {
-            JsonNode node = data.get(field);
-            if (node == null || node.isNull()) {
-                return null;
+    private record TimeCandidate(String fieldPath) {
+        OffsetDateTime resolve(JsonNode resource, Function<String, OffsetDateTime> dateParser) {
+            // Ex 1: nodesReachedSoFar = [ {the Consent} ]
+            // Ex 2: nodesReachedSoFar = [ {the Encounter} ]
+            List<JsonNode> nodesReachedSoFar = List.of(resource);
+
+            // Ex 1: fieldName = "verification", then "verificationDate"
+            // Ex 2: fieldName = "period", then "start"
+            for (String fieldName : fieldPath.split("\\.")) {
+                List<JsonNode> nodesReachedThroughField = new ArrayList<>();
+                for (JsonNode reachedNode : nodesReachedSoFar) {
+                    JsonNode fieldValue = reachedNode.get(fieldName);
+                    if (fieldValue == null || fieldValue.isNull()) {
+                        // Ex 1: "verificationDate" on the 3rd entry: not there, skip it.
+                        // Ex 2: not hit. A period without "start" would be skipped here, and
+                        //       extract() would then try the next candidate, "period.end".
+                        continue;
+                    }
+                    if (fieldValue.isArray()) {
+                        // Ex 1: "verification" is an array: add its 3 entries.
+                        // Ex 2: not hit.
+                        fieldValue.forEach(nodesReachedThroughField::add);
+                    } else {
+                        // Ex 1: "verificationDate" on the 1st and 2nd entries:
+                        //       add "…15:00:00Z", then "…12:00:00Z".
+                        // Ex 2: "period" is an object: add { "start": …, "end": … }.
+                        //       "start" inside it: add "…10:00:00Z".
+                        nodesReachedThroughField.add(fieldValue);
+                    }
+                }
+                // Ex 1, after "verification":     [ {1st entry}, {2nd entry}, {3rd entry} ]
+                // Ex 1, after "verificationDate": [ "…15:00:00Z", "…12:00:00Z" ]
+                //
+                // Ex 2, after "period":           [ { "start": "…10:00:00Z", "end": "…11:00:00Z" } ]
+                // Ex 2, after "start":            [ "…10:00:00Z" ]
+                nodesReachedSoFar = nodesReachedThroughField;
             }
-            if (bound == null) {
-                return node.isString() ? parser.apply(node.asString()) : null;
+
+            // Ex 1: latest of [ "…15:00:00Z", "…12:00:00Z" ]  ->  2026-11-11T15:00:00Z
+            // Ex 2: latest of [ "…10:00:00Z" ]                ->  2026-11-11T10:00:00Z
+            OffsetDateTime latestDate = null;
+            for (JsonNode dateNode : nodesReachedSoFar) {
+                OffsetDateTime parsedDate = dateNode.isString() ? dateParser.apply(dateNode.asString()) : null;
+                if (parsedDate != null && (latestDate == null || parsedDate.isAfter(latestDate))) {
+                    latestDate = parsedDate;
+                }
             }
-            JsonNode boundNode = node.get(bound);
-            return (boundNode != null && boundNode.isString()) ? parser.apply(boundNode.asString()) : null;
+            return latestDate;
         }
     }
 }
