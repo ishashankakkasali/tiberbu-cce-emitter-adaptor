@@ -7,6 +7,8 @@ import org.hl7.fhir.r4.model.Condition;
 import org.hl7.fhir.r4.model.Consent;
 import org.hl7.fhir.r4.model.Encounter;
 import org.hl7.fhir.r4.model.EpisodeOfCare;
+import org.hl7.fhir.r4.model.Identifier;
+import org.hl7.fhir.r4.model.Immunization;
 import org.hl7.fhir.r4.model.MedicationDispense;
 import org.hl7.fhir.r4.model.MedicationRequest;
 import org.hl7.fhir.r4.model.Observation;
@@ -644,6 +646,196 @@ class FacilityIdExtractorTest {
             } catch (IOException fixtureReadFailure) {
                 throw new UncheckedIOException(fixtureReadFailure);
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("Location facility ID, for the facility filter (extractLocationFacilityId)")
+    class LocationFacilityIdResolution {
+
+        private static final String LOCATION_FACILITY_ID = "FID-47-114751-8";
+
+        /** A Location reference carrying only {@code identifier.value} — no reference string. */
+        private static Reference identifierOnly(String value) {
+            return new Reference().setIdentifier(new Identifier().setValue(value));
+        }
+
+        // ServiceRequest: locationReference[0].reference (strip prefix), else identifier.value
+
+        @Test
+        @DisplayName("ServiceRequest.locationReference[0].reference resolves, with the Location/ prefix stripped")
+        void serviceRequestLocationReference() {
+            ServiceRequest serviceRequest = new ServiceRequest();
+            serviceRequest.addLocationReference(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(serviceRequest)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("ServiceRequest.locationReference[0] with no reference string falls back to identifier.value")
+        void serviceRequestLocationReferenceIdentifier() {
+            ServiceRequest serviceRequest = new ServiceRequest();
+            serviceRequest.addLocationReference(identifierOnly(LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(serviceRequest)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        // Encounter: 1. hospitalization.origin (reference / identifier.value), 2. location[0].location (reference / identifier.value)
+
+        @Test
+        @DisplayName("Encounter.hospitalization.origin.reference resolves")
+        void encounterHospitalizationOriginReference() {
+            Encounter encounter = new Encounter();
+            encounter.getHospitalization().setOrigin(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(encounter)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("Encounter.hospitalization.origin with no reference string falls back to identifier.value")
+        void encounterHospitalizationOriginIdentifier() {
+            Encounter encounter = new Encounter();
+            encounter.getHospitalization().setOrigin(identifierOnly(LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(encounter)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("Encounter.location[0].location.reference resolves; an empty first entry is skipped")
+        void encounterLocationReference() {
+            Encounter encounter = new Encounter();
+            encounter.addLocation();   // no location reference at all
+            encounter.addLocation().setLocation(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(encounter)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("Encounter.location[0].location with no reference string falls back to identifier.value")
+        void encounterLocationIdentifier() {
+            Encounter encounter = new Encounter();
+            encounter.addLocation().setLocation(identifierOnly(LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(encounter)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("Encounter.hospitalization.origin wins over location[0] — a transfer's source facility")
+        void encounterHospitalizationOriginWins() {
+            Encounter encounter = new Encounter();
+            encounter.getHospitalization().setOrigin(new Reference("Location/" + LOCATION_FACILITY_ID));
+            encounter.addLocation().setLocation(new Reference("Location/FID-01-116951-6"));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(encounter)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        // Procedure: location.reference (strip prefix), else identifier.value
+
+        @Test
+        @DisplayName("Procedure.location.reference resolves, with the Location/ prefix stripped")
+        void procedureLocationReference() {
+            Procedure procedure = new Procedure();
+            procedure.setLocation(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(procedure)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("Procedure.location with no reference string falls back to identifier.value")
+        void procedureLocationIdentifier() {
+            Procedure procedure = new Procedure();
+            procedure.setLocation(identifierOnly(LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(procedure)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        // Immunization: location.reference (strip prefix), else identifier.value
+
+        @Test
+        @DisplayName("Immunization.location.reference resolves, with the Location/ prefix stripped")
+        void immunizationLocationReference() {
+            Immunization immunization = new Immunization();
+            immunization.setLocation(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(immunization)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("Immunization.location with no reference string falls back to identifier.value")
+        void immunizationLocationIdentifier() {
+            Immunization immunization = new Immunization();
+            immunization.setLocation(identifierOnly(LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(immunization)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        // MedicationDispense: also a direct location Reference (the matcher reads any direct location)
+
+        @Test
+        @DisplayName("MedicationDispense.location.reference resolves the same way as Procedure's")
+        void medicationDispenseLocationReference() {
+            MedicationDispense medicationDispense = new MedicationDispense();
+            medicationDispense.setLocation(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(medicationDispense)).isEqualTo(LOCATION_FACILITY_ID);
+        }
+
+        @Test
+        @DisplayName("a contained (#...) reference names no facility")
+        void containedReferenceIsSkipped() {
+            Procedure procedure = new Procedure();
+            procedure.setLocation(new Reference("#dispensing-location"));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(procedure)).isNull();
+        }
+
+        @Test
+        @DisplayName("any other type (Observation, Condition, MedicationRequest) resolves to null; nothing is created on them")
+        void noLocationField() {
+            Encounter encounter = new Encounter();
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(new Observation())).isNull();
+            assertThat(facilityIdExtractor.extractLocationFacilityId(new Condition())).isNull();
+            assertThat(facilityIdExtractor.extractLocationFacilityId(new MedicationRequest())).isNull();
+            assertThat(facilityIdExtractor.extractLocationFacilityId(new Procedure())).isNull();
+            assertThat(facilityIdExtractor.extractLocationFacilityId(encounter)).isNull();
+            assertThat(encounter.hasHospitalization()).isFalse();
+            assertThat(facilityIdExtractor.extractLocationFacilityId(null)).isNull();
+        }
+
+        @Test
+        @DisplayName("extract() is unchanged: Procedure.location is still not the CloudEvent facility")
+        void extractStillIgnoresLocation() {
+            Procedure procedure = new Procedure();
+            procedure.setLocation(new Reference("Location/" + LOCATION_FACILITY_ID));
+
+            assertThat(facilityIdExtractor.extract(procedure)).isNull();
+        }
+
+        private final FhirResourceParser fhirResourceParser = new FhirResourceParser(FhirContext.forR4());
+
+        /**
+         * The real tibERbu Procedures: the same hospital as an Organization (KE-SHRF, via
+         * performer) and as a Location (FID) — the two IDs the filter now checks.
+         */
+        @Test
+        @DisplayName("the real Procedures resolve their Location FID next to their Organization KE-SHRF ID")
+        void realProceduresResolveBothIds() {
+            IBaseResource onBehalfOf = fhirResourceParser.parse(RealTibErbuPayload.loadFixture("procedure-performer-on-behalf-of.json"));
+            IBaseResource actor = fhirResourceParser.parse(RealTibErbuPayload.loadFixture("procedure-performer-actor.json"));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(onBehalfOf)).isEqualTo("FID-01-116951-6");
+            assertThat(facilityIdExtractor.extract(onBehalfOf).facilityId()).isEqualTo("KE-SHRF-5FF8CB67-ACDA-4705-AD03");
+            assertThat(facilityIdExtractor.extractLocationFacilityId(actor)).isEqualTo("FID-47-114751-8");
+            assertThat(facilityIdExtractor.extract(actor).facilityId()).isEqualTo("KE-SHRF-F75DBB8A-E36C-44DE-95F4");
+        }
+
+        @Test
+        @DisplayName("the real MedicationDispense's contained #dispensing-location names no Location facility")
+        void realMedicationDispenseContainedLocation() {
+            IBaseResource medicationDispense = fhirResourceParser.parse(RealTibErbuPayload.loadFixture("medication-dispense.json"));
+
+            assertThat(facilityIdExtractor.extractLocationFacilityId(medicationDispense)).isNull();
         }
     }
 }
