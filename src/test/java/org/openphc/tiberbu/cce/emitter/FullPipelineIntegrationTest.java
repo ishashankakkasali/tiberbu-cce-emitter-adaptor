@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * traffic and the real Collector would.
  *
  * <p>One shared Spring context (static Collector Bearer token, facility
- * allowlist {@code FAC-0001}, short retry backoff) covers every scenario
+ * allowlist {@code KE-SHRF-FAC-0001}, short retry backoff) covers every scenario
  * below except the three outbound auth modes, which each need a different
  * {@code cce.collector.auth.*} binding and so get their own context in
  * {@link CollectorAuthModePipelineIntegrationTest}.
@@ -61,8 +61,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @AutoConfigureRestTestClient
 class FullPipelineIntegrationTest {
 
-    private static final String ALLOWED_FACILITY = "FAC-0001";
-    private static final String BLOCKED_FACILITY = "FAC-BLOCKED";
+    private static final String ALLOWED_FACILITY = "KE-SHRF-FAC-0001";
+    private static final String BLOCKED_FACILITY = "KE-SHRF-FAC-BLOCKED";
     private static final String STATIC_TOKEN = "integration-test-token";
     private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
     private static final EventIdGenerator EVENT_ID_GENERATOR = new EventIdGenerator();

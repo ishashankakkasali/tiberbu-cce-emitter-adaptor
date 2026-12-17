@@ -64,7 +64,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CollectorGiveUpIntegrationTest {
 
     private static final String PATIENT_ID = "KE-SHRP-GIVEUP-0001";
-    private static final String FACILITY = "FAC-0001";
+    private static final String FACILITY = "KE-SHRF-FAC-0001";
     private static final String RETRIES_EXHAUSTED_METRIC = "tiberbu.cce.emitter.collector.retries";
     private static final String REJECTED_METRIC = "tiberbu.cce.emitter.entries.rejected";
     private static final JsonMapper JSON = JsonMapper.builder().build();

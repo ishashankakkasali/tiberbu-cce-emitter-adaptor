@@ -33,7 +33,7 @@
             "reference": "Patient/KE-SHRP-MULTI-0001"
           },
           "organization": [
-            { "reference": "Organization/FAC-0001" }
+            { "reference": "Organization/KE-SHRF-FAC-0001" }
           ]
         }
       },

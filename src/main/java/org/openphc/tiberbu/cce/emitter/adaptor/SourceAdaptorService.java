@@ -10,8 +10,8 @@ import org.openphc.tiberbu.cce.emitter.exception.PatientIdNotFoundException;
 import org.openphc.tiberbu.cce.emitter.exception.FacilityFilterRejectedException;
 import org.openphc.tiberbu.cce.emitter.fhir.BundleEntry;
 import org.openphc.tiberbu.cce.emitter.fhir.BundleEntryExtractor;
+import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityResolver;
 import org.openphc.tiberbu.cce.emitter.fhir.FacilityDetails;
-import org.openphc.tiberbu.cce.emitter.fhir.FacilityIdExtractor;
 import org.openphc.tiberbu.cce.emitter.fhir.FhirResourceParser;
 import org.openphc.tiberbu.cce.emitter.fhir.PatientIdExtractor;
 import org.openphc.tiberbu.cce.emitter.filter.FacilityFilter;
@@ -27,7 +27,6 @@ import org.springframework.stereotype.Component;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
@@ -36,9 +35,11 @@ import java.util.UUID;
  * every candidate bundle entry either ready to forward, or already terminal
  * (facility-filtered, or failed).
  *
- * <p>Per entry: parse the FHIR resource (E4), extract the patient identifier
- * (E5), resolve the facility ID and build {@link SourceMetadata} (E6/E8),
- * enforce the facility filter (E7), then build the CloudEvent (E8). Entries
+ * <p>Per bundle: resolve ONE facility from the {@code Organization/KE-SHRF-}
+ * references anywhere in the bundle ({@link BundleFacilityResolver}). Per entry:
+ * parse the FHIR resource (E4), extract the patient identifier (E5), build
+ * {@link SourceMetadata} with the bundle's facility (E6/E8), enforce the
+ * facility filter on that facility (E7), then build the CloudEvent (E8). Entries
  * are independent of each other — one entry's failure or filtering never
  * prevents the rest of the bundle from being attempted; see {@link
  * BundleEntryResult} and {@code InboundEventService} for how each entry's fate is
@@ -63,7 +64,7 @@ public class SourceAdaptorService {
     private final BundleEntryExtractor bundleEntryExtractor;
     private final FhirResourceParser fhirResourceParser;
     private final PatientIdExtractor patientIdExtractor;
-    private final FacilityIdExtractor facilityIdExtractor;
+    private final BundleFacilityResolver bundleFacilityResolver;
     private final FacilityFilter facilityFilter;
     private final CloudEventEnvelopeBuilder cloudEventEnvelopeBuilder;
     private final ObjectMapper objectMapper;
@@ -73,7 +74,7 @@ public class SourceAdaptorService {
             BundleEntryExtractor bundleEntryExtractor,
             FhirResourceParser fhirResourceParser,
             PatientIdExtractor patientIdExtractor,
-            FacilityIdExtractor facilityIdExtractor,
+            BundleFacilityResolver bundleFacilityResolver,
             FacilityFilter facilityFilter,
             CloudEventEnvelopeBuilder cloudEventEnvelopeBuilder,
             ObjectMapper objectMapper,
@@ -81,7 +82,7 @@ public class SourceAdaptorService {
         this.bundleEntryExtractor = bundleEntryExtractor;
         this.fhirResourceParser = fhirResourceParser;
         this.patientIdExtractor = patientIdExtractor;
-        this.facilityIdExtractor = facilityIdExtractor;
+        this.bundleFacilityResolver = bundleFacilityResolver;
         this.facilityFilter = facilityFilter;
         this.cloudEventEnvelopeBuilder = cloudEventEnvelopeBuilder;
         this.objectMapper = objectMapper;
@@ -92,9 +93,10 @@ public class SourceAdaptorService {
      * Adapts every candidate entry in one inbound request.
      *
      * <p>Request-level metadata (source, correlation id, processing time,
-     * request path) is resolved once, before the loop — it's the same for
-     * every entry in the bundle. Entry-level metadata (facility id and name)
-     * is resolved fresh per entry inside {@link #processBundleEntry}.
+     * request path, facility id and name) is resolved once, before the loop —
+     * it's the same for every entry in the bundle. The facility comes from the
+     * whole bundle, not from each entry's own fields: see {@link
+     * BundleFacilityResolver}.
      *
      * @param inboundRequest the normalized inbound request
      * @return one {@link BundleEntryResult} per candidate bundle entry, in bundle
@@ -114,17 +116,27 @@ public class SourceAdaptorService {
         OffsetDateTime eventTime = OffsetDateTime.now(ZoneOffset.UTC); // adaptor's own processing time, never meta.timestamp
         String sourcePath = inboundRequest.getRequestPath();
 
+        // One facility for the whole bundle: the first "Organization/KE-SHRF-…" reference found in
+        // any entry; Organization references to any other ID (e.g. "Organization/FID-07-115028-8")
+        // are ignored.
+        // e.g. Location.managingOrganization → "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A",
+        //      MedicationRequest.performer   → same ID, display "GARISSA COUNTY REFERRAL HOSPITAL"
+        //      → FacilityDetails("KE-SHRF-B333FEBC-94EA-40DF-A89A", "GARISSA COUNTY REFERRAL HOSPITAL"),
+        //      stamped on the MedicationRequest event AND every other event in this bundle;
+        //      null when no entry names a KE-SHRF Organization (e.g. a Procedure bundle naming only a Location)
+        FacilityDetails bundleFacility = bundleFacilityResolver.resolveFromRequestBody(rawRequestBody);
+
         List<BundleEntryResult> bundleEntryResults = new ArrayList<>(bundleEntries.size());
         for (BundleEntry bundleEntry : bundleEntries) {
-            // each entry is processed independently — one entry's outcome never affects another
-            bundleEntryResults.add(processBundleEntry(bundleEntry, correlationId, eventTime, sourcePath));
+            // each entry is processed independently — one entry's failure never affects another
+            bundleEntryResults.add(processBundleEntry(bundleEntry, bundleFacility, correlationId, eventTime, sourcePath));
         }
         return bundleEntryResults;
     }
 
     /**
-     * Processes a single bundle entry through parsing, patient/facility
-     * extraction, the facility filter, and CloudEvent building.
+     * Processes a single bundle entry through parsing, patient extraction,
+     * the facility filter (on the bundle's facility), and CloudEvent building.
      *
      * <p>{@code patientId} is declared outside the try block on purpose:
      * if patient extraction itself throws, it's never assigned and stays
@@ -133,26 +145,28 @@ public class SourceAdaptorService {
      * facility-filter and CloudEvent-building steps below it.
      */
     private BundleEntryResult processBundleEntry(
-            BundleEntry bundleEntry, String correlationId, OffsetDateTime eventTime, String sourcePath) {
+            BundleEntry bundleEntry, FacilityDetails bundleFacility,
+            String correlationId, OffsetDateTime eventTime, String sourcePath) {
         String patientId = null; // declared here so it still reaches the FAILED result even if extraction itself throws
         try {
             IBaseResource resource = fhirResourceParser.parse(bundleEntry.resourceJson());
             patientId = patientIdExtractor.extract(resource);
-            FacilityDetails facilityDetails = facilityIdExtractor.extract(resource);
-            String facilityId = facilityDetails != null ? facilityDetails.facilityId() : null;
-            String facilityName = facilityDetails != null ? facilityDetails.facilityName() : null;
+            // Every entry carries the bundle's facility, whatever its own fields hold.
+            // e.g. a Condition (no facility field of its own) in a bundle whose Location names
+            //      "Organization/KE-SHRF-6717C9EB-E3B5-413C-8E81" → facilityid "KE-SHRF-6717C9EB-E3B5-413C-8E81"
+            String bundleFacilityId = bundleFacility != null ? bundleFacility.facilityId() : null;
+            String bundleFacilityName = bundleFacility != null ? bundleFacility.facilityName() : null;
 
             SourceMetadata sourceMetadata = new SourceMetadata(
-                    sourceIdentifier, facilityId, facilityName, correlationId, eventTime, sourcePath);
+                    sourceIdentifier, bundleFacilityId, bundleFacilityName, correlationId, eventTime, sourcePath);
 
-            // The filter checks every facility ID the entry names: the Organization one above (also the
-            // CloudEvent's facilityid) and the Location one (tibERbu's FID code) — admitted if either is
-            // allowlisted. An entry naming neither still passes.
-            String locationFacilityId = facilityIdExtractor.extractLocationFacilityId(resource);
+            // The filter checks the bundle's facility, so every entry of one bundle is admitted or
+            // denied alike; a bundle naming no Organization still passes.
+            // e.g. allowlist [FID-14-114740-0], bundle facility "KE-SHRF-6717C9EB-…" → SKIPPED
             try {
-                facilityFilter.enforceFilterOnAny(Arrays.asList(facilityId, locationFacilityId), sourceIdentifier);
+                facilityFilter.enforceFilter(bundleFacilityId, sourceIdentifier);
             } catch (FacilityFilterRejectedException filterDenied) {
-                // a denial is a terminal SKIPPED outcome for this entry only, not an aborting exception
+                // a denial is a terminal SKIPPED outcome for this entry, not an aborting exception
                 return BundleEntryResult.skipped(TransformationResult.skipped(
                         bundleEntry.bundleEntryIndex(), bundleEntry.resourceType(), patientId, filterDenied.getMessage()));
             }

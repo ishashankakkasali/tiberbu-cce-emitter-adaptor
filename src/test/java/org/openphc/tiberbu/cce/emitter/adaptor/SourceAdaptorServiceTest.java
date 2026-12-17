@@ -14,7 +14,7 @@ import org.openphc.tiberbu.cce.emitter.cloudevents.CloudEventEnvelopeBuilder;
 import org.openphc.tiberbu.cce.emitter.cloudevents.EventIdGenerator;
 import org.openphc.tiberbu.cce.emitter.config.EmitterProperties;
 import org.openphc.tiberbu.cce.emitter.fhir.BundleEntryExtractor;
-import org.openphc.tiberbu.cce.emitter.fhir.FacilityIdExtractor;
+import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityResolver;
 import org.openphc.tiberbu.cce.emitter.fhir.FhirResourceParser;
 import org.openphc.tiberbu.cce.emitter.fhir.PatientIdExtractor;
 import org.openphc.tiberbu.cce.emitter.filter.FacilityFilter;
@@ -52,14 +52,15 @@ class SourceAdaptorServiceTest {
     }
 
     private static final String PATIENT_ID = "KE-SHRP-170CDF0A-1363-4972-B36A";
-    private static final String ALLOWED_ORGANIZATION_ID = "0030";
+    private static final String ALLOWED_ORGANIZATION_ID = "KE-SHRF-86B91A03-8D14-4E72-AFC2";
+    private static final String DENIED_ORGANIZATION_ID = "KE-SHRF-99999999-0000-0000-0000";
 
     private SourceAdaptorService sourceAdaptorServiceWithAllowlist(String... allowedFacilityIds) {
         return new SourceAdaptorService(
                 new BundleEntryExtractor(JsonMapper.builder().build()),
                 new FhirResourceParser(FhirContext.forR4()),
                 new PatientIdExtractor(),
-                new FacilityIdExtractor(),
+                new BundleFacilityResolver(JsonMapper.builder().build()),
                 new FacilityFilter(FacilityFilterProperties.of(List.of(allowedFacilityIds)), new SimpleMeterRegistry()),
                 new CloudEventEnvelopeBuilder(new EventIdGenerator(), JsonMapper.builder().build(), productionRedactor()),
                 JsonMapper.builder().build(),
@@ -234,75 +235,64 @@ class SourceAdaptorServiceTest {
         }
     }
 
-    /** A tibERbu-shaped Procedure: a Practitioner performer, optionally on behalf of an Organization, and a Location. */
-    private static String procedureEntry(String onBehalfOfOrganizationId, String locationId) {
-        String onBehalfOf = onBehalfOfOrganizationId == null ? ""
-                : ", \"onBehalfOf\": {\"reference\": \"Organization/%s\"}".formatted(onBehalfOfOrganizationId);
-        String location = locationId == null ? ""
-                : "\"location\": {\"reference\": \"Location/%s\", \"display\": \"LIKONI SUBCOUNTY HOSPITAL\"},".formatted(locationId);
-        return """
-                {"resource": {
-                  "resourceType": "Procedure", "id": "proc-001", "status": "completed",
-                  "subject": {"reference": "Patient/%s"}, %s
-                  "performer": [{"actor": {"reference": "Practitioner/KE-SHRPR-1F0D5853-2994-4BA4-935B"}%s}]
-                }}""".formatted(PATIENT_ID, location, onBehalfOf);
-    }
-
-    private static final String KE_SHRF_ID = "KE-SHRF-5FF8CB67-ACDA-4705-AD03";
-    private static final String LOCATION_FID = "FID-01-116951-6";
-
     @Nested
-    @DisplayName("facility filter — Location FID next to the Organization KE-SHRF ID")
-    class LocationFacilityFilter {
+    @DisplayName("bundle-wide facility — one facility, from any entry, on every event")
+    class BundleWideFacility {
+
+        private static final String LOCATION_ENTRY_NAMING_ORGANIZATION = """
+                {"resource": {"resourceType": "Location", "id": "KE-SHRF-6717C9EB-E3B5-413C-8E81-location",
+                  "managingOrganization": {"reference": "Organization/KE-SHRF-6717C9EB-E3B5-413C-8E81"}}}""";
+
+        /** Names the allowed KE-SHRF facility WITH a display, after an FID Organization whose display must be ignored. */
+        private static final String MEDICATION_DISPENSE_ENTRY_NAMING_FID_THEN_FACILITY = """
+                {"resource": {"resourceType": "MedicationDispense", "id": "38a6360daea10628", "status": "completed",
+                  "subject": {"reference": "Patient/%s"},
+                  "performer": [{"actor": {"reference": "Organization/FID-07-115028-8", "display": "SANKURI HEALTH CENTRE"}},
+                                {"actor": {"reference": "Organization/%s", "display": "KIBWEZI SUB COUNTY HOSPITAL"}}]}}"""
+                .formatted(PATIENT_ID, ALLOWED_ORGANIZATION_ID);
 
         @Test
-        @DisplayName("a Procedure whose only facility is a Location outside the allowlist is SKIPPED")
-        void locationOnlyProcedureOutsideAllowlistIsSkipped() {
-            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("FID-14-120988-7");
+        @DisplayName("an Observation with no facility of its own carries the facility its bundle names elsewhere")
+        void observationCarriesFacilityFromSiblingEntry() {
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist();
 
-            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
-                    inboundRequestWithBody(envelope("trace-001", PATIENT_ENTRY, procedureEntry(null, LOCATION_FID))));
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, LOCATION_ENTRY_NAMING_ORGANIZATION, OBSERVATION_ENTRY)));
 
-            assertThat(bundleEntryResults).hasSize(1);
-            assertThat(bundleEntryResults.get(0).isReadyToForward()).isFalse();
-            assertThat(bundleEntryResults.get(0).terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
-            assertThat(bundleEntryResults.get(0).terminalResult().reason()).contains(LOCATION_FID);
+            // the Location entry itself has no patient, so it FAILs; the Observation forwards with the facility
+            BundleEntryResult observationResult = bundleEntryResults.get(1);
+            assertThat(observationResult.cloudEventToForward().type()).isEqualTo("Observation");
+            assertThat(observationResult.cloudEventToForward().facilityid()).isEqualTo("KE-SHRF-6717C9EB-E3B5-413C-8E81");
         }
 
         @Test
-        @DisplayName("a Procedure is admitted on its Location FID; the CloudEvent facilityid stays the Organization")
-        void admittedOnLocationFid() {
-            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(LOCATION_FID);
+        @DisplayName("every event of a bundle gets the first KE-SHRF reference's ID, named from the next KE-SHRF display, never an FID display")
+        void everyEventGetsTheFirstKenyaShrFacilityReference() {
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist();
 
-            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
-                    inboundRequestWithBody(envelope("trace-001", PATIENT_ENTRY, procedureEntry(KE_SHRF_ID, LOCATION_FID))));
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, consentEntry(ALLOWED_ORGANIZATION_ID),
+                            MEDICATION_DISPENSE_ENTRY_NAMING_FID_THEN_FACILITY, OBSERVATION_ENTRY)));
 
-            assertThat(bundleEntryResults).hasSize(1);
-            assertThat(bundleEntryResults.get(0).isReadyToForward()).isTrue();
-            assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityid()).isEqualTo(KE_SHRF_ID);
+            assertThat(bundleEntryResults).hasSize(3);
+            for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
+                assertThat(bundleEntryResult.cloudEventToForward().facilityid()).isEqualTo(ALLOWED_ORGANIZATION_ID);
+                assertThat(bundleEntryResult.cloudEventToForward().facilityname()).isEqualTo("KIBWEZI SUB COUNTY HOSPITAL");
+            }
         }
 
         @Test
-        @DisplayName("a Procedure is admitted on its Organization KE-SHRF ID even when its Location is not listed")
-        void admittedOnOrganizationId() {
-            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(KE_SHRF_ID);
+        @DisplayName("a bundle naming no KE-SHRF Organization forwards its events with no facility, even under an active filter")
+        void bundleWithoutKenyaShrFacilityPassesActiveFilter() {
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(ALLOWED_ORGANIZATION_ID);
 
-            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
-                    inboundRequestWithBody(envelope("trace-001", PATIENT_ENTRY, procedureEntry(KE_SHRF_ID, LOCATION_FID))));
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, consentEntry("FID-07-115028-8"), OBSERVATION_ENTRY)));
 
-            assertThat(bundleEntryResults.get(0).isReadyToForward()).isTrue();
-        }
-
-        @Test
-        @DisplayName("an entry naming no facility at all (Observation) still passes an active filter")
-        void noFacilityStillPasses() {
-            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(LOCATION_FID);
-
-            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
-                    inboundRequestWithBody(envelope("trace-001", PATIENT_ENTRY, OBSERVATION_ENTRY, procedureEntry(null, null))));
-
-            assertThat(bundleEntryResults).hasSize(2);
+            // the only Organization reference is "Organization/FID-07-115028-8", which is not KE-SHRF → no facility
             assertThat(bundleEntryResults).allMatch(BundleEntryResult::isReadyToForward);
+            assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityid()).isNull();
+            assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityname()).isNull();
         }
     }
 
@@ -314,33 +304,34 @@ class SourceAdaptorServiceTest {
         @DisplayName("a denied entry is terminal and SKIPPED, not ready to forward")
         void deniedEntryIsTerminalAndSkipped() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(ALLOWED_ORGANIZATION_ID);
-            String deniedOrganizationId = "9999";
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
-                    inboundRequestWithBody(envelope("trace-001", PATIENT_ENTRY, consentEntry(deniedOrganizationId))));
+                    inboundRequestWithBody(envelope("trace-001", PATIENT_ENTRY, consentEntry(DENIED_ORGANIZATION_ID))));
 
             assertThat(bundleEntryResults).hasSize(1);
             BundleEntryResult bundleEntryResult = bundleEntryResults.get(0);
             assertThat(bundleEntryResult.isReadyToForward()).isFalse();
             assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
             assertThat(bundleEntryResult.terminalResult().patientSubject()).isEqualTo(PATIENT_ID);
-            assertThat(bundleEntryResult.terminalResult().reason()).contains(deniedOrganizationId);
+            assertThat(bundleEntryResult.terminalResult().reason()).contains(DENIED_ORGANIZATION_ID);
             assertThat(bundleEntryResult.failureCause()).isNull();
         }
 
         @Test
-        @DisplayName("a denied entry never prevents a sibling entry in the same bundle from adapting normally")
-        void deniedEntryDoesNotAffectSiblingEntries() {
+        @DisplayName("a denied bundle facility skips every entry of the bundle, the facility-less Observation included")
+        void deniedBundleFacilitySkipsEveryEntry() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(ALLOWED_ORGANIZATION_ID);
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
-                    envelope("trace-001", PATIENT_ENTRY, consentEntry("9999"), OBSERVATION_ENTRY)));
+                    envelope("trace-001", PATIENT_ENTRY, consentEntry(DENIED_ORGANIZATION_ID), OBSERVATION_ENTRY)));
 
             assertThat(bundleEntryResults).hasSize(2);
-            assertThat(bundleEntryResults.get(0).isReadyToForward()).isFalse();
-            assertThat(bundleEntryResults.get(0).terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
-            assertThat(bundleEntryResults.get(1).isReadyToForward()).isTrue();
-            assertThat(bundleEntryResults.get(1).cloudEventToForward().type()).isEqualTo("Observation");
+            for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
+                assertThat(bundleEntryResult.isReadyToForward()).isFalse();
+                assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
+                assertThat(bundleEntryResult.terminalResult().reason()).contains(DENIED_ORGANIZATION_ID);
+            }
+            assertThat(bundleEntryResults.get(1).terminalResult().resourceType()).isEqualTo("Observation");
         }
     }
 

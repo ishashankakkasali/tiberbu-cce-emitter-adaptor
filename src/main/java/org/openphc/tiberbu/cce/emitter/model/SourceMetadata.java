@@ -21,14 +21,14 @@ import java.time.OffsetDateTime;
  * @param sourceIdentifier the configured {@code cce.emitter.source} (e.g.
  *                          {@code "tiberbu"}), stamped as the CloudEvents
  *                          {@code source} attribute
- * @param facilityId        this entry's resolved facility ID from {@code
- *                          FacilityIdExtractor}; {@code null} when the
- *                          resource has no {@code organization} reference
- * @param facilityName      this entry's resolved facility display name from
- *                          {@code FacilityIdExtractor}, read from the same
- *                          organization reference's {@code display} field;
- *                          {@code null} whenever {@link #facilityId} is, and
- *                          also when the reference carries no display
+ * @param facilityId        the bundle's facility ID from {@code
+ *                          BundleFacilityResolver}, the same for every entry
+ *                          of one bundle; {@code null} when the bundle names
+ *                          no KE-SHRF Organization
+ * @param facilityName      the bundle's facility display name from {@code
+ *                          BundleFacilityResolver}; {@code null} whenever
+ *                          {@link #facilityId} is, and also when no reference
+ *                          to that same facility ID carries a display
  * @param correlationId     an adaptor-generated UUID, never {@code null}
  * @param eventTime         the adaptor's own processing time in UTC — never
  *                          {@code meta.timestamp} from the inbound envelope
