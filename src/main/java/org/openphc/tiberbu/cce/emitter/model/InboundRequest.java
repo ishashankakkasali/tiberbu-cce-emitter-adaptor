@@ -19,7 +19,7 @@ import java.util.Optional;
  * generic, case-insensitive lookup rather than a set of named accessors for
  * specific headers, since which headers (if any) tibERbu can or does send has
  * not been confirmed. Facility ID is currently resolved entirely from the FHIR
- * resource (see {@code FacilityIdExtractor}) and correlation ID is always
+ * bundle (see {@code BundleFacilityResolver}) and correlation ID is always
  * adaptor-generated — if a relevant header does turn out to be available, this
  * generic lookup already covers reading it.
  */

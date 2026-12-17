@@ -173,8 +173,7 @@ class PatientIdExtractorTest {
         /**
          * The {@code Consent} resource from {@code entry[1]} of a real tibERbu
          * Verified Consent bundle, byte-for-byte — loaded from {@code
-         * fhir/consent.json}, shared with {@code FacilityIdExtractorTest} rather
-         * than each carrying their own copy. Every other test above builds a
+         * fhir/consent.json}. Every other test above builds a
          * minimal {@code Consent} with only {@code patient} set, so this one proves
          * extraction still lands on the right field once HAPI parses the real
          * resource's full noise: {@code verification}, {@code scope},
@@ -192,7 +191,7 @@ class PatientIdExtractorTest {
                     .isEqualTo("KE-SHRP-170CDF0A-1363-4972-B36A");
         }
 
-        /** Reads {@code src/test/resources/fhir/<fileName>} from the classpath — the fixture files themselves are shared with {@code FacilityIdExtractorTest}, though each test class loads them independently. */
+        /** Reads {@code src/test/resources/fhir/<fileName>} from the classpath — the fixture files themselves may be shared with other test classes, though each loads them independently. */
         private static String loadFixture(String fileName) {
             try (InputStream fixtureStream = RealTibErbuPayload.class.getClassLoader()
                     .getResourceAsStream("fhir/" + fileName)) {

@@ -38,7 +38,7 @@ POST /inbound
 |--------|----------|-------------|
 | `Content-Type` | Yes | `application/json` |
 
-> **Note:** Facility ID is resolved from the FHIR resource (`FacilityIdExtractor`). The CloudEvent
+> **Note:** The facility is resolved once per bundle (`BundleFacilityResolver`): the first `Organization/KE-SHRF-<id>` reference found anywhere in the bundle (Organization references to any other ID are ignored), and every event of that bundle carries it. The CloudEvent
 > `correlationid` is the inbound envelope's `meta.traceId` (a generated UUID when it is absent, blank or over 100 characters), the same for every entry of one bundle. The source is fixed by `cce.emitter.source`.
 
 **Body:** TibERbu payloads always arrive as a wrapper object with two top-level keys — `meta` (transport envelope) and `resource` (the FHIR Bundle itself, `resourceType: "Bundle"`). Bundle entries live at `resource.entry[]`. Any entry whose `resourceType` is `Patient` is ignored for downstream event processing. Every other entry is treated as an independent event payload and forwarded individually after the adaptor resolves facility context and applies any configured filter rules.
@@ -210,8 +210,8 @@ How each attribute is derived:
 | `type` | `Consent` | `entry[1].resource.resourceType`, verbatim |
 | `subject` | `KE-SHRP-170CDF0A-1363-4972-B36A` | `Consent.patient.reference`, `Patient/` prefix stripped |
 | `time` | `2026-09-01T11:55:42.118Z` | Adaptor processing time (UTC) — not `meta.timestamp` |
-| `facilityid` | `FAC-0001` | Extracted from the FHIR resource (`FacilityIdExtractor`) |
-| `facilityname` | `Kamiriithu Health Centre` | The same organization reference's `display` field (`FacilityIdExtractor`); `null`/omitted whenever `facilityid` is, or when the reference carries no `display` |
+| `facilityid` | `KE-SHRF-B333FEBC-94EA-40DF-A89A` | The bundle's facility (`BundleFacilityResolver`): the ID of the first `Organization/KE-SHRF-<id>` reference in any entry of the bundle, the same on every event of that bundle; `null`/omitted when the bundle names no KE-SHRF Organization |
+| `facilityname` | `GARISSA COUNTY REFERRAL HOSPITAL` | The `display` of that first reference; when it has none, the `display` of the next reference to the same ID (`BundleFacilityResolver`); a display on a reference to any other ID is never used; `null`/omitted when `facilityid` is, or when no reference to that ID carries a `display` |
 | `sourceeventid` | *(not populated)* | Not populated |
 | `correlationid` | `ef1cb56375` | `meta.traceId` (generated UUID when unusable) |
 | `data` | the `Consent` resource | `entry[1].resource`, verbatim |
@@ -316,7 +316,7 @@ The whole request answers `status: "skipped"` only when **no** entry in the bund
 
 If a bundle has multiple entries and at least one of them *does* reach the Collector, the request is `202` instead — a filtered sibling entry still shows up in `events` with `outcome: "skipped"`, it just doesn't change the overall status. See [§2 Response Format](#response-format) for that mixed case.
 
-> **Note:** Configure `ids` with bare ID values only (e.g. `0030`, `1302`). `FacilityIdExtractor` strips a `ResourceType/` prefix during extraction — `Organization/1302` resolves to `1302` before reaching the filter.
+> **Note:** Configure `ids` with bare ID values only (e.g. `KE-SHRF-B333FEBC-94EA-40DF-A89A`). `BundleFacilityResolver` strips the `Organization/` prefix — `Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A` resolves to `KE-SHRF-B333FEBC-94EA-40DF-A89A` before reaching the filter — and only ever resolves KE-SHRF IDs, so an allowlist of other IDs (such as `FID-14-…`) admits only bundles that name no KE-SHRF Organization at all. The filter checks the bundle's facility, so every entry of one bundle is admitted or skipped together.
 
 ### 4.2 Non-processable Payload (200 — Silently Ignored)
 

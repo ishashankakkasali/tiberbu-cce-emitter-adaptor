@@ -41,24 +41,26 @@ import static org.assertj.core.api.Assertions.assertThat;
  * /actuator/prometheus} with its documented tags, and that the MDC fields
  * populated during forwarding reach an actual log line.
  *
- * <p>One bundle, five Consent entries, each engineered to hit a different
- * outcome: {@code VCR-ACCEPTED-001} (allowed facility, Collector accepts),
- * {@code VCR-DUPLICATE-001} (allowed facility, Collector reports duplicate),
- * {@code VCR-FILTERED-001} (facility outside the allowlist — never reaches
- * the Collector at all), {@code VCR-REJECTED-001} (allowed facility,
- * Collector returns 400), {@code VCR-NOPATIENT-001} (allowed facility, no
+ * <p>Two requests, five Consent entries, each engineered to hit a different
+ * outcome. The facility is resolved once per bundle (the first {@code
+ * Organization/} reference in it), so the filtered entry travels in its own
+ * bundle. The first bundle: {@code VCR-ACCEPTED-001} (Collector accepts),
+ * {@code VCR-DUPLICATE-001} (Collector reports duplicate), {@code
+ * VCR-REJECTED-001} (Collector returns 400), {@code VCR-NOPATIENT-001} (no
  * {@code patient} reference — fails adaptation before ever reaching the
- * Collector). Three of the five forward-or-filter cleanly, so the request as
- * a whole still answers {@code 202} despite the other two failing — see
- * {@code InboundEventService}'s multi-entry failure policy.
+ * Collector), all at the allowed facility. Two of its four forward cleanly, so
+ * that request still answers {@code 202} despite the other two failing — see
+ * {@code InboundEventService}'s multi-entry failure policy. The second bundle:
+ * {@code VCR-FILTERED-001} at a facility outside the allowlist — never reaches
+ * the Collector at all, and answers {@code 200} skipped.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
 class ActuatorMetricsIntegrationTest {
 
     private static final String PATIENT_ID = "KE-SHRP-170CDF0A-1363-4972-B36A";
-    private static final String ALLOWED_FACILITY = "FAC-ALLOWED";
-    private static final String BLOCKED_FACILITY = "FAC-BLOCKED";
+    private static final String ALLOWED_FACILITY = "KE-SHRF-FAC-ALLOWED";
+    private static final String BLOCKED_FACILITY = "KE-SHRF-FAC-BLOCKED";
 
     private static final WireMockServer collectorMock =
             new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
@@ -121,17 +123,25 @@ class ActuatorMetricsIntegrationTest {
                 }""".formatted(resourceId, resourceId, facilityId);
     }
 
-    private static String bundleEnvelope() {
+    /** The mixed-outcome bundle: every entry at the allowed facility. */
+    private static String allowedFacilityBundleEnvelope() {
         String entries = String.join(",",
                 consentEntry("VCR-ACCEPTED-001", ALLOWED_FACILITY),
                 consentEntry("VCR-DUPLICATE-001", ALLOWED_FACILITY),
-                consentEntry("VCR-FILTERED-001", BLOCKED_FACILITY),
                 consentEntry("VCR-REJECTED-001", ALLOWED_FACILITY),
                 consentEntryWithoutPatient("VCR-NOPATIENT-001", ALLOWED_FACILITY));
         return """
                 {"meta":{"bundleId":"E12-metrics-test","traceId":"trace-e12-001"},
                  "resource":{"resourceType":"Bundle","type":"transaction","entry":[%s]}}"""
                 .formatted(entries);
+    }
+
+    /** A second bundle whose only Organization reference is outside the allowlist. */
+    private static String blockedFacilityBundleEnvelope() {
+        return """
+                {"meta":{"bundleId":"E12-metrics-test-filtered","traceId":"trace-e12-002"},
+                 "resource":{"resourceType":"Bundle","type":"transaction","entry":[%s]}}"""
+                .formatted(consentEntry("VCR-FILTERED-001", BLOCKED_FACILITY));
     }
 
     /** Reads a Prometheus text-exposition line for {@code metricName} and returns its trailing value, tags aside. */
@@ -154,14 +164,17 @@ class ActuatorMetricsIntegrationTest {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<String> inboundResponse = HttpCalls.post(restClient, "/inbound", bundleEnvelope(), headers);
+        ResponseEntity<String> inboundResponse = HttpCalls.post(restClient, "/inbound", allowedFacilityBundleEnvelope(), headers);
+        ResponseEntity<String> filteredResponse = HttpCalls.post(restClient, "/inbound", blockedFacilityBundleEnvelope(), headers);
 
         forwardingLogger.detachAppender(capturedLogEvents);
 
-        // Mixed outcome: two forwarded, one filtered, one rejected — at least one
+        // Mixed outcome: two forwarded, one rejected, one failed — at least one
         // forwarded entry means the request as a whole is still 202, per the
         // multi-entry failure policy.
         assertThat(inboundResponse.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        // The blocked-facility bundle: its only entry is filtered — a clean 200 skipped.
+        assertThat(filteredResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         ResponseEntity<String> prometheusResponse = HttpCalls.get(restClient, "/actuator/prometheus");
         assertThat(prometheusResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -201,7 +214,7 @@ class ActuatorMetricsIntegrationTest {
                 .contains("tiberbu_cce_emitter_collector_latency_seconds_count");
 
         assertThat(extractCounterValue(metrics, "tiberbu_cce_emitter_entries_received_total"))
-                .as("entries.received — every candidate entry in the bundle, regardless of outcome (all five)")
+                .as("entries.received — every candidate entry across both bundles, regardless of outcome (all five)")
                 .isEqualTo(5.0);
 
         assertThat(extractCounterValue(metrics, "tiberbu_cce_emitter_entries_failed_total"))

@@ -8,9 +8,9 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityResolver;
 import org.openphc.tiberbu.cce.emitter.fhir.ClinicalEventTimeExtractor;
 import org.openphc.tiberbu.cce.emitter.fhir.FacilityDetails;
-import org.openphc.tiberbu.cce.emitter.fhir.FacilityIdExtractor;
 import org.openphc.tiberbu.cce.emitter.fhir.FhirResourceParser;
 import org.openphc.tiberbu.cce.emitter.fhir.FhirResourceTypeDetector;
 
@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>the clinical content is gone;</li>
  *   <li>every field the Kenya protocol triggers on survives;</li>
  *   <li>the clinical time the forwarding order reads is unchanged;</li>
- *   <li>the facility ID still resolves to the same Organization;</li>
+ *   <li>the resource's Organization reference survives, so it still names the same facility;</li>
  *   <li>the result is still valid FHIR R4 — the Collector rejects anything else as INVALID_FHIR.</li>
  * </ul>
  */
@@ -37,7 +37,7 @@ class TiberbuPayloadRedactionTest {
     private final ClinicalDataRedactor redactor =
             new ClinicalDataRedactor(new ClinicalDataRedactionProperties(true, null), new SimpleMeterRegistry());
     private final FhirResourceParser fhirResourceParser = new FhirResourceParser(FhirContext.forR4());
-    private final FacilityIdExtractor facilityIdExtractor = new FacilityIdExtractor();
+    private final BundleFacilityResolver bundleFacilityResolver = new BundleFacilityResolver(OBJECT_MAPPER);
     private final ClinicalEventTimeExtractor clinicalEventTimeExtractor =
             new ClinicalEventTimeExtractor(new SimpleMeterRegistry());
     private final FhirResourceTypeDetector resourceTypeDetector = new FhirResourceTypeDetector();
@@ -48,13 +48,14 @@ class TiberbuPayloadRedactionTest {
 
     private Redacted redact(String resourceJson) throws Exception {
         JsonNode original = OBJECT_MAPPER.readTree(resourceJson);
-        FacilityDetails facilityBefore = facilityIdExtractor.extract(fhirResourceParser.parse(resourceJson));
+        FacilityDetails facilityBefore = bundleFacilityResolver.resolveFromNode(original);
         OffsetDateTime timeBefore = clinicalEventTimeExtractor.extract(resourceTypeDetector.detect(original), original);
 
         JsonNode redacted = redactor.redact(original.deepCopy());
         String redactedJson = OBJECT_MAPPER.writeValueAsString(redacted);
         IBaseResource reparsed = fhirResourceParser.parse(redactedJson); // throws if no longer valid FHIR R4
-        return new Redacted(redacted, facilityBefore, facilityIdExtractor.extract(reparsed),
+        assertThat(reparsed).isNotNull();
+        return new Redacted(redacted, facilityBefore, bundleFacilityResolver.resolveFromNode(redacted),
                 timeBefore, clinicalEventTimeExtractor.extract(resourceTypeDetector.detect(redacted), redacted));
     }
 

@@ -134,8 +134,9 @@ flowchart TD
     C1 --> C2{"Any candidate entries remain,<br/>once every entry has been checked?"}
     C1b --> C2
     C2 -->|No| J
-    C2 -->|Yes| D["Process each candidate entry independently<br/>(one entry's outcome never affects another)"]
-    D --> E{"Per entry — facility filter pass?<br/>(no facility ID = pass)"}
+    C2 -->|Yes| BF["Resolve the bundle's facility once:<br/>first Organization/KE-SHRF- reference in any entry"]
+    BF --> D["Process each candidate entry independently<br/>(one entry's failure never affects another)"]
+    D --> E{"Per entry — bundle facility passes the filter?<br/>(no facility ID = pass)"}
 
     E -->|No| S["This entry: SKIPPED"]
     E -->|Yes| F["This entry: forward to Collector<br/>→ FORWARDED or FAILED"]
