@@ -16,8 +16,8 @@ The adaptor outputs CloudEvents v1.0-compliant JSON to the CCE Collector.
 | `time` | string (ISO-8601) | Recommended | Adaptor | Event creation timestamp in UTC |
 | `datacontenttype` | string | Recommended | Static | Always `"application/fhir+json"` |
 | `data` | object | Recommended | From FHIR resource | FHIR R4 resource JSON, with its clinical content removed (§3.7). The event `id` is derived from the complete resource before removal. |
-| `facilityid` | string | Optional | Whole bundle | The bundle's facility ID, via `BundleFacilityResolver`: the first `Organization/KE-SHRF-<id>` or `Location/KE-SHRF-<id>` reference found anywhere in the bundle (every entry, in entry order then field order); when there is none, the first `Organization/FID-<id>` or `Location/FID-<id>` reference. The prefix is stripped (`Location/FID-37-119138-5` → `FID-37-119138-5`). The same value on every event of one bundle. `null` when the bundle names neither. See §3.3. |
-| `facilityname` | string | Optional | Whole bundle | The bundle's facility name, via `BundleFacilityResolver`: the first `display` on an Organization or Location facility reference to the same ID as `facilityid`. A display on a reference to any other ID is never used. `null` whenever `facilityid` is, and when no reference to that ID carries a `display`. |
+| `facilityid` | string | Optional | Whole bundle | The bundle's facility ID: the first facility ID the bundle names that is on the allowlist, KE-SHRF IDs before FID IDs (`FacilityFilter`, from the candidates `BundleFacilityResolver` collects). With no allowlist, the first KE-SHRF ID, else the first FID. The prefix is stripped (`Location/FID-37-119138-5` → `FID-37-119138-5`). The same value on every event of one bundle. `null` when the bundle names no facility. See §3.3. |
+| `facilityname` | string | Optional | Whole bundle | The name of that same facility ID: the first `display` on an Organization or Location facility reference to it. A display on a reference to any other ID is never used. `null` whenever `facilityid` is, and when no reference to that ID carries a `display`. |
 | `sourceeventid` | string | Optional | *(not populated)* | Not populated |
 | `correlationid` | string | Recommended | `meta.traceId` | The inbound envelope's `meta.traceId`; a generated UUID when it is absent, blank or over 100 characters. The same for every entry of one bundle |
 | `protocolinstanceid` | string | Optional | Usually null | Protocol instance — emitter normally does not set this |
@@ -77,7 +77,7 @@ For the full list of inbound headers, see [API Reference — §2.1 POST /inbound
 | Field | Type | Source | Description |
 |-------|------|--------|-------------|
 | `sourceIdentifier` | String | The configured `cce.emitter.source` | e.g., `"tiberbu"` |
-| `facilityId` | String | `BundleFacilityResolver` — the first `Organization/KE-SHRF-` or `Location/KE-SHRF-` reference in the bundle, else the first `Organization/FID-` or `Location/FID-` reference (see §3.3) | Nullable — null when the bundle names neither |
+| `facilityId` | String | `FacilityFilter` — the first allowlisted facility ID of the bundle, KE-SHRF before FID; with no allowlist, the first KE-SHRF, else the first FID (see §3.3) | Nullable — null when the bundle names no facility |
 | `correlationId` | String | The inbound envelope's `meta.traceId`; a generated UUID when it is absent, blank or over 100 characters | Links a CCE event to the tibERbu submission it came from. Never null. |
 | `eventTime` | OffsetDateTime | `Instant.now(ZoneOffset.UTC)` | When the adaptor received the event |
 | `sourcePath` | String | Request URI path | e.g., `/inbound` |
@@ -127,21 +127,32 @@ Prefix: `cce.emitter.facility-filter`
 
 **Matching is case-insensitive.** Both the configured IDs and the resolved facility ID are lowercased before comparison, so `abc-123` in the allowlist admits an inbound `ABC-123`. Numeric facility codes are unaffected.
 
-**Skip behaviour:** Events with a facility ID that is not in the allowlist return `200 OK` with `status: "skipped"` — they are not forwarded to the Collector. A skip is a normal outcome, not an error. Events with no facility ID are passed through unconditionally — only events that carry a resolved facility ID are subject to filtering.
+**Filter behaviour:** The filter checks every facility ID the bundle names (see below) against the allowlist.
 
-`BundleFacilityResolver` resolves ONE facility per inbound bundle, and every event built from that bundle carries it. It does not read named fields per resource type: it walks every entry of the bundle (Patient, Practitioner, Location, Provenance and the clinical entries alike, references inside `extension`s included) and collects every facility reference, in entry order and then field order. tibERbu names one facility in two ways, a Kenya SHR facility ID (`KE-SHRF-…`) and a facility registry code (`FID-…`); some bundles carry only one of them.
+| Allowlist | Bundle names | Result | `facilityid` stamped |
+|---|---|---|---|
+| `KE-SHRF-123, FID-234` | `KE-SHRF-0001` + `FID-234` | passes | `FID-234` (the only match) |
+| `KE-SHRF-123, FID-234` | `KE-SHRF-123` + `FID-234` | passes | `KE-SHRF-123` (both match; KE-SHRF first) |
+| `KE-SHRF-123, FID-234` | `KE-SHRF-123` + `FID-999` | passes | `KE-SHRF-123` |
+| `KE-SHRF-123, FID-234` | `KE-SHRF-0001` + `FID-999` | skipped | — |
+| `KE-SHRF-123, FID-234` | no facility reference | passes | `null` |
+| empty (filter off) | `KE-SHRF-0001` + `FID-999` | passes | `KE-SHRF-0001` (first KE-SHRF, else first FID) |
+
+A skipped bundle returns `200 OK` with `status: "skipped"` — its entries are not forwarded to the Collector. A skip is a normal outcome, not an error. Its reason and the `entries.filtered` counter's `facility` tag list every ID checked, comma-separated (`KE-SHRF-0001,FID-999`). IDs are compared as sent, case ignored.
+
+`BundleFacilityResolver` collects every facility the bundle names. It does not read named fields per resource type: it walks every entry of the bundle (Patient, Practitioner, Location, Provenance and the clinical entries alike, references inside `extension`s included), in entry order and then field order. tibERbu names one facility in two ways, a Kenya SHR facility ID (`KE-SHRF-…`) and a facility registry code (`FID-…`); some bundles carry only one of them.
 
 | Step | Rule | Example |
 |---|---|---|
 | 1 | A facility reference is an `Organization/` or `Location/` reference to a `KE-SHRF-…` or `FID-…` ID (prefixes matched with case ignored). Every other reference is ignored. | `Organization/0030`, `Practitioner/…` → ignored |
 | 2 | The ID is the text after `Organization/` or `Location/`, up to any further `/`, kept as sent. | `Location/FID-07-115028-8/_history/2` → `FID-07-115028-8`; `Location/KE-SHRF-85959216-F689-4BE5-9F92-location` → `KE-SHRF-85959216-F689-4BE5-9F92-location` (a different ID from its Organization's `KE-SHRF-85959216-F689-4BE5-9F92`) |
-| 3 | The facility is the first KE-SHRF reference found, Organization or Location. Only when the bundle has none is it the first FID reference, Organization or Location. | KE-SHRF and FID both present → `KE-SHRF-85959216-F689-4BE5-9F92`; only `Location/FID-37-119138-5` → `FID-37-119138-5` |
-| 4 | The name is the first `display` on a facility reference (Organization or Location) to the same ID. A display on a reference to a different ID is never used; with none on the same ID the name is `null`. | `Procedure.location` → `Location/FID-37-119138-5` with display `ESHIKHUYU DISPENSARY` → name `ESHIKHUYU DISPENSARY` |
-| 5 | A bundle with no facility reference has no facility. | a Condition bundle naming only `Patient/…` and `Practitioner/…` → `null` |
+| 3 | The distinct IDs are ordered by priority: every KE-SHRF ID in bundle order, then every FID in bundle order. The filter stamps the first one on the allowlist; with no allowlist, the first one. | `Location/FID-234` then `Organization/KE-SHRF-0001` → candidates `KE-SHRF-0001`, `FID-234` |
+| 4 | Each ID's name is the first `display` on a facility reference (Organization or Location) to that same ID. A display on a reference to a different ID is never used; with none on the same ID the name is `null`. | `Procedure.location` → `Location/FID-37-119138-5` with display `ESHIKHUYU DISPENSARY` → name `ESHIKHUYU DISPENSARY` |
+| 5 | A bundle with no facility reference has no facility, and always passes the filter. | a Condition bundle naming only `Patient/…` and `Practitioner/…` → `null` |
 
-In a real MedicationDispense bundle the KE-SHRF references (`Location.managingOrganization`, `Provenance.agent[].onBehalfOf`) carry no display, and only `Organization/FID-07-115028-8` carries `SANKURI HEALTH CENTRE`: that bundle resolves to `KE-SHRF-85959216-F689-4BE5-9F92` with a `null` name, because the FID is a different ID.
+In a real MedicationDispense bundle the KE-SHRF references (`Location.managingOrganization`, `Provenance.agent[].onBehalfOf`) carry no display, and only `Organization/FID-07-115028-8` carries `SANKURI HEALTH CENTRE`. Admitted on its KE-SHRF ID, that bundle's events carry `KE-SHRF-85959216-F689-4BE5-9F92` with a `null` name; admitted on its FID, they carry `FID-07-115028-8` / `SANKURI HEALTH CENTRE`.
 
-Contained (`#…`) and absolute-URL references are not facilities, and `identifier.value` is never read. Because the facility belongs to the bundle, a Condition or Observation (which has no facility field of its own) carries the facility its bundle names on a sibling entry, and the facility filter admits or skips every entry of one bundle together. Bundles that name no facility reference produce events with no facility, which always pass the filter.
+Contained (`#…`) and absolute-URL references are not facilities, and `identifier.value` is never read. Because the facility belongs to the bundle, a Condition or Observation (which has no facility field of its own) carries the facility its bundle names on a sibling entry, and the facility filter admits or skips every entry of one bundle together.
 
 ### 3.4 Server Properties
 

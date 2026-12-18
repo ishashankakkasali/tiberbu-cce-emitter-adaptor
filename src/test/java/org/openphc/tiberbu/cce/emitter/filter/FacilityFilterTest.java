@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.openphc.tiberbu.cce.emitter.exception.FacilityFilterRejectedException;
+import org.openphc.tiberbu.cce.emitter.fhir.FacilityDetails;
 
 import java.util.List;
 
@@ -174,6 +175,66 @@ class FacilityFilterTest {
             double filteredCount = meterRegistry.counter("tiberbu.cce.emitter.entries.filtered",
                     "source", SOURCE, "facility", "9999", "reason", "NOT_IN_ALLOWLIST").count();
             assertThat(filteredCount).isEqualTo(3.0);
+        }
+    }
+
+    @Nested
+    @DisplayName("selectAdmittedFacility — the first allowlisted facility of the bundle, KE-SHRF before FID")
+    class SelectAdmittedFacility {
+
+        private static final FacilityDetails KENYA_SHR_0001 = new FacilityDetails("KE-SHRF-0001", null);
+        private static final FacilityDetails KENYA_SHR_123 = new FacilityDetails("KE-SHRF-123", "FACILITY 123");
+        private static final FacilityDetails FID_234 = new FacilityDetails("FID-234", "FACILITY 234");
+        private static final FacilityDetails FID_999 = new FacilityDetails("FID-999", "FACILITY 999");
+
+        @Test
+        @DisplayName("only the FID is listed → the FID, with its own name")
+        void onlyFidMatches() {
+            assertThat(facilityFilter("KE-SHRF-123", "FID-234")
+                    .selectAdmittedFacility(List.of(KENYA_SHR_0001, FID_234), SOURCE)).isEqualTo(FID_234);
+        }
+
+        @Test
+        @DisplayName("only the KE-SHRF ID is listed → the KE-SHRF ID")
+        void onlyKenyaShrMatches() {
+            assertThat(facilityFilter("KE-SHRF-123", "FID-234")
+                    .selectAdmittedFacility(List.of(KENYA_SHR_123, FID_999), SOURCE)).isEqualTo(KENYA_SHR_123);
+        }
+
+        @Test
+        @DisplayName("both are listed → the KE-SHRF ID has priority")
+        void bothMatchKenyaShrWins() {
+            assertThat(facilityFilter("KE-SHRF-123", "FID-234")
+                    .selectAdmittedFacility(List.of(KENYA_SHR_123, FID_234), SOURCE)).isEqualTo(KENYA_SHR_123);
+        }
+
+        @Test
+        @DisplayName("no facility in the bundle → passes with no facility")
+        void noFacilityPasses() {
+            assertThat(facilityFilter("FID-234").selectAdmittedFacility(List.of(), SOURCE)).isNull();
+        }
+
+        @Test
+        @DisplayName("empty allowlist (filter off) → passes with the first candidate")
+        void inactiveFilterPassesWithFirstCandidate() {
+            assertThat(facilityFilter().selectAdmittedFacility(List.of(KENYA_SHR_0001, FID_999), SOURCE))
+                    .isEqualTo(KENYA_SHR_0001);
+        }
+
+        @Test
+        @DisplayName("neither is listed → rejected; the reason and the counter name every checked ID")
+        void neitherMatchesIsRejected() {
+            SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+            FacilityFilter facilityFilter = new FacilityFilter(
+                    FacilityFilterProperties.of(List.of("KE-SHRF-123", "FID-234")), meterRegistry);
+
+            assertThatExceptionOfType(FacilityFilterRejectedException.class)
+                    .isThrownBy(() -> facilityFilter.selectAdmittedFacility(List.of(KENYA_SHR_0001, FID_999), SOURCE))
+                    .satisfies(rejection -> assertThat(rejection.getFacilityId()).isEqualTo("KE-SHRF-0001,FID-999"));
+
+            double filteredCount = meterRegistry.counter("tiberbu.cce.emitter.entries.filtered",
+                    "source", SOURCE, "facility", "KE-SHRF-0001,FID-999", "reason", "NOT_IN_ALLOWLIST").count();
+            assertThat(filteredCount).isEqualTo(1.0);
         }
     }
 }

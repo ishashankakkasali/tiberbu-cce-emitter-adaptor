@@ -339,6 +339,47 @@ class BundleFacilityResolverTest {
     }
 
     @Nested
+    @DisplayName("every facility in the bundle, for the filter")
+    class AllFacilityCandidates {
+
+        @Test
+        @DisplayName("every distinct facility with its own name: KE-SHRF IDs in bundle order, then FID IDs in bundle order")
+        void kenyaShrIdsFirstThenFidIdsEachWithItsOwnName() {
+            // FID-234 comes first in the bundle, but KE-SHRF IDs lead the candidates
+            String requestBody = envelopeWithEntryResources(
+                    """
+                    {"resourceType": "Procedure", "id": "proc-1",
+                     "location": {"reference": "Location/FID-234", "display": "FACILITY 234"}}""",
+                    """
+                    {"resourceType": "Consent", "id": "consent-1",
+                     "organization": [{"reference": "Organization/KE-SHRF-0001", "display": "FACILITY 0001"}]}""",
+                    """
+                    {"resourceType": "Provenance", "id": "prov-1",
+                     "agent": [{"onBehalfOf": {"reference": "Organization/KE-SHRF-0001"}},
+                               {"onBehalfOf": {"reference": "Organization/FID-567"}}]}""");
+
+            ResolvedBundleFacility resolvedBundleFacility = bundleFacilityResolver.resolveAllFromRequestBody(requestBody);
+
+            assertThat(resolvedBundleFacility.facilityCandidatesInPriorityOrder()).containsExactly(
+                    new FacilityDetails("KE-SHRF-0001", "FACILITY 0001"),
+                    new FacilityDetails("FID-234", "FACILITY 234"),
+                    new FacilityDetails("FID-567", null));
+            // with no allowlist, the first candidate is the bundle's facility
+            assertThat(resolvedBundleFacility.defaultFacility()).isEqualTo(new FacilityDetails("KE-SHRF-0001", "FACILITY 0001"));
+        }
+
+        @Test
+        @DisplayName("a bundle naming no facility resolves to NONE: no facility and no IDs")
+        void noFacilityResolvesToNone() {
+            String requestBody = envelopeWithEntryResources("""
+                    {"resourceType": "Condition", "id": "cond-1", "subject": {"reference": "Patient/KE-SHRP-TEST-0001"}}""");
+
+            assertThat(bundleFacilityResolver.resolveAllFromRequestBody(requestBody)).isEqualTo(ResolvedBundleFacility.NONE);
+            assertThat(bundleFacilityResolver.resolveAllFromRequestBody("not json")).isEqualTo(ResolvedBundleFacility.NONE);
+        }
+    }
+
+    @Nested
     @DisplayName("bodies that name no facility")
     class NoFacility {
 

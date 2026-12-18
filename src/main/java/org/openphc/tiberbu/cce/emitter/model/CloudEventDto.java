@@ -46,16 +46,14 @@ import tools.jackson.databind.JsonNode;
  * @param time             the adaptor's processing time, ISO-8601 UTC — never
  *                         {@code meta.timestamp}
  * @param datacontenttype  always {@code "application/fhir+json"}
- * @param facilityid       the bundle's facility from {@code
- *                         BundleFacilityResolver}: the first Organization or
- *                         Location reference to a {@code KE-SHRF-} ID anywhere
- *                         in the bundle, else the first one to an {@code FID-}
- *                         ID; the same on every
- *                         event of that bundle; {@code null} when the bundle
- *                         names neither
- * @param facilityname     the bundle's facility name from {@code
- *                         BundleFacilityResolver}, the first {@code display}
- *                         among the references to that same facility ID;
+ * @param facilityid       the bundle's facility: the first KE-SHRF or FID ID the
+ *                         bundle names that is on the allowlist, KE-SHRF first
+ *                         ({@code FacilityFilter}); with no allowlist, the
+ *                         first KE-SHRF ID, else the first FID. The same on
+ *                         every event of that bundle; {@code null} when the
+ *                         bundle names no facility
+ * @param facilityname     the name of that same facility ID, the first {@code
+ *                         display} among the references to it;
  *                         {@code null} whenever {@link #facilityid} is, and
  *                         also when no reference to that ID carries a display
  * @param sourceeventid    always {@code null} — tibERbu sends no per-event

@@ -8,8 +8,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Resolves ONE facility (ID and display name) for a whole inbound tibERbu bundle, by scanning
@@ -56,6 +58,14 @@ import java.util.Map;
  *   <li>No facility reference anywhere in the bundle → {@code null}: the events carry no
  *       facility.</li>
  * </ol>
+ *
+ * <p><b>Every facility, for the filter.</b> {@link #resolveAllFromRequestBody(String)} returns
+ * EVERY distinct facility the bundle names, each with its own name, in priority order: the
+ * KE-SHRF IDs in bundle order, then the FID IDs in bundle order. The facility filter picks the
+ * first one on its allowlist, so a matched KE-SHRF ID wins over a matched FID; the rule above
+ * (the first one) applies when the filter is off.
+ * e.g. a bundle naming {@code Location/FID-234} then {@code Organization/KE-SHRF-0001} →
+ * {@code [FacilityDetails("KE-SHRF-0001", …), FacilityDetails("FID-234", …)]}.
  *
  * <p>Example 1 — a MedicationDispense bundle (abridged from a real tibERbu sample) naming both
  * ID kinds:
@@ -117,21 +127,34 @@ public class BundleFacilityResolver {
      *         resource} object, or names no facility reference anywhere
      */
     public FacilityDetails resolveFromRequestBody(String rawRequestBody) {
+        return resolveAllFromRequestBody(rawRequestBody).defaultFacility();
+    }
+
+    /**
+     * Resolves every facility the bundle in one raw {@code POST /inbound} body names, in priority
+     * order (KE-SHRF IDs first), for the facility filter to choose from.
+     *
+     * @param rawRequestBody the request body exactly as received, e.g. {@code {"meta": {...},
+     *                       "resource": {"resourceType": "Bundle", "entry": [...]}}}
+     * @return never {@code null}; {@link ResolvedBundleFacility#NONE} when the body is not JSON,
+     *         has no {@code resource} object, or names no facility reference anywhere
+     */
+    public ResolvedBundleFacility resolveAllFromRequestBody(String rawRequestBody) {
         // Step 1: a blank body has nothing to scan.
-        // e.g. "" or "   " → null
+        // e.g. "" or "   " → NONE
         if (rawRequestBody == null || rawRequestBody.isBlank()) {
-            return null;
+            return ResolvedBundleFacility.NONE;
         }
 
         // Step 2: parse the body; a body that is not JSON names no facility (it is reported
         // "ignored" elsewhere, never as an error).
-        // e.g. "not json" → null
+        // e.g. "not json" → NONE
         JsonNode requestBodyNode;
         try {
             requestBodyNode = objectMapper.readTree(rawRequestBody);
         } catch (JacksonException malformedJson) {
             log.debug("Request body is not valid JSON — no facility to resolve: {}", malformedJson.getMessage());
-            return null;
+            return ResolvedBundleFacility.NONE;
         }
 
         // Step 3: scan only the bundle under the envelope's "resource" key, never "meta".
@@ -139,9 +162,9 @@ public class BundleFacilityResolver {
         //      → scan {"resourceType": "Bundle", ...}
         JsonNode bundleNode = requestBodyNode.get(ENVELOPE_RESOURCE_FIELD);
         if (bundleNode == null || !bundleNode.isObject()) {
-            return null;
+            return ResolvedBundleFacility.NONE;
         }
-        return resolveFromNode(bundleNode);
+        return resolveAllFromNode(bundleNode);
     }
 
     /**
@@ -153,6 +176,18 @@ public class BundleFacilityResolver {
      *         no facility reference
      */
     public FacilityDetails resolveFromNode(JsonNode nodeToScan) {
+        return resolveAllFromNode(nodeToScan).defaultFacility();
+    }
+
+    /**
+     * Resolves every facility named anywhere under one JSON node, in priority order (KE-SHRF IDs
+     * first).
+     *
+     * @param nodeToScan the JSON to scan, e.g. a Bundle node or one Consent resource node
+     * @return never {@code null}; every facility named there, in priority order; {@link
+     *         ResolvedBundleFacility#NONE} when there is no facility reference
+     */
+    public ResolvedBundleFacility resolveAllFromNode(JsonNode nodeToScan) {
         // Step 1: collect every facility reference, in document order; any other reference
         // (e.g. "Organization/0030", "Practitioner/…") is never collected.
         // e.g. [FacilityReference("KE-SHRF-85959216-F689-4BE5-9F92", null, KENYA_SHR),
@@ -162,29 +197,31 @@ public class BundleFacilityResolver {
         List<FacilityReference> facilityReferencesInOrder = new ArrayList<>();
         collectFacilityReferences(nodeToScan, facilityReferencesInOrder);
 
-        // Step 2: choose the facility ID — the first KE-SHRF reference (Organization or Location);
-        // only when there is none, the first FID reference (Organization or Location).
-        // e.g. the list above                                         → "KE-SHRF-85959216-F689-4BE5-9F92"
-        // e.g. only "Location/FID-37-119138-5"                        → "FID-37-119138-5"
-        // e.g. "Location/KE-SHRF-85959216-F689-4BE5-9F92-location" first, then "Location/FID-07-115028-8"
-        //      → "KE-SHRF-85959216-F689-4BE5-9F92-location" (kept as sent)
-        String bundleFacilityId = firstFacilityIdOfKind(facilityReferencesInOrder, FacilityIdKind.KENYA_SHR);
-        if (bundleFacilityId == null) {
-            bundleFacilityId = firstFacilityIdOfKind(facilityReferencesInOrder, FacilityIdKind.FACILITY_REGISTRY);
-        }
-        if (bundleFacilityId == null) {
-            return null;
+        // Step 2: order the distinct facility IDs by priority — every KE-SHRF ID (Organization or
+        // Location) in bundle order, then every FID ID (Organization or Location) in bundle order.
+        // e.g. the list above → ["KE-SHRF-85959216-F689-4BE5-9F92", "FID-07-115028-8"]
+        // e.g. "Location/FID-234" first, then "Organization/KE-SHRF-0001" → ["KE-SHRF-0001", "FID-234"]
+        // e.g. "Location/KE-SHRF-85959216-F689-4BE5-9F92-location" → "KE-SHRF-85959216-F689-4BE5-9F92-location" (kept as sent)
+        Set<String> facilityIdsInPriorityOrder = new LinkedHashSet<>();
+        facilityIdsInPriorityOrder.addAll(distinctFacilityIdsOfKind(facilityReferencesInOrder, FacilityIdKind.KENYA_SHR));
+        facilityIdsInPriorityOrder.addAll(distinctFacilityIdsOfKind(facilityReferencesInOrder, FacilityIdKind.FACILITY_REGISTRY));
+
+        // Step 3: name each one — the first display on a reference (Organization or Location) to
+        // that SAME facility ID; a display on a reference to any other ID is never used.
+        // e.g. "FID-07-115028-8" → "SANKURI HEALTH CENTRE" from its Organization reference
+        // e.g. "KE-SHRF-85959216-F689-4BE5-9F92" → null: none of its own references has a display
+        List<FacilityDetails> facilityCandidatesInPriorityOrder = new ArrayList<>();
+        for (String facilityId : facilityIdsInPriorityOrder) {
+            facilityCandidatesInPriorityOrder.add(
+                    new FacilityDetails(facilityId, firstDisplayNameForFacility(facilityReferencesInOrder, facilityId)));
         }
 
-        // Step 3: the name — the first display on a reference (Organization or Location) to the
-        // SAME facility ID; a display on a reference to any other ID is never used.
-        // e.g. "FID-37-119138-5" → "ESHIKHUYU DISPENSARY" from its own Location reference
-        // e.g. "KE-SHRF-85959216-F689-4BE5-9F92" → null: only the FID-07-115028-8 reference has a display
-        String bundleFacilityName = firstDisplayNameForFacility(facilityReferencesInOrder, bundleFacilityId);
-
-        log.debug("Resolved bundle facility '{}' (name '{}') from {} facility reference(s)",
-                bundleFacilityId, bundleFacilityName, facilityReferencesInOrder.size());
-        return new FacilityDetails(bundleFacilityId, bundleFacilityName);
+        // Step 4: the first candidate is the bundle's facility when there is no allowlist to match;
+        // the facility filter picks among all of them otherwise.
+        // e.g. → [FacilityDetails("KE-SHRF-85959216-F689-4BE5-9F92", null),
+        //         FacilityDetails("FID-07-115028-8", "SANKURI HEALTH CENTRE")]
+        log.debug("Resolved bundle facility candidates {}", facilityCandidatesInPriorityOrder);
+        return new ResolvedBundleFacility(List.copyOf(facilityCandidatesInPriorityOrder));
     }
 
     /**
@@ -293,16 +330,17 @@ public class BundleFacilityResolver {
     /**
      * @param facilityReferencesInOrder every facility reference in the bundle, in order
      * @param wantedFacilityIdKind      the kind wanted, e.g. {@link FacilityIdKind#KENYA_SHR}
-     * @return the ID of the first reference of that kind, e.g. {@code
-     *         "KE-SHRF-85959216-F689-4BE5-9F92"}; {@code null} when there is none
+     * @return the distinct IDs of that kind, in bundle order, e.g. {@code
+     *         ["KE-SHRF-85959216-F689-4BE5-9F92"]}; empty when there is none
      */
-    private static String firstFacilityIdOfKind(List<FacilityReference> facilityReferencesInOrder, FacilityIdKind wantedFacilityIdKind) {
+    private static Set<String> distinctFacilityIdsOfKind(List<FacilityReference> facilityReferencesInOrder, FacilityIdKind wantedFacilityIdKind) {
+        Set<String> distinctFacilityIds = new LinkedHashSet<>();
         for (FacilityReference facilityReference : facilityReferencesInOrder) {
             if (facilityReference.facilityIdKind() == wantedFacilityIdKind) {
-                return facilityReference.facilityId();
+                distinctFacilityIds.add(facilityReference.facilityId());
             }
         }
-        return null;
+        return distinctFacilityIds;
     }
 
     /**
