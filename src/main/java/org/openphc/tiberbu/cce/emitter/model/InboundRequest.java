@@ -18,8 +18,8 @@ import java.util.Optional;
  * <p><b>No header is currently relied upon.</b> {@link #getHeader(String)} is a
  * generic, case-insensitive lookup rather than a set of named accessors for
  * specific headers, since which headers (if any) tibERbu can or does send has
- * not been confirmed. Facility ID is currently resolved entirely from the FHIR
- * bundle (see {@code BundleFacilityResolver}) and correlation ID is always
+ * not been confirmed. Facility ID is currently extracted entirely from the FHIR
+ * bundle (see {@code BundleFacilityExtractor}) and correlation ID is always
  * adaptor-generated — if a relevant header does turn out to be available, this
  * generic lookup already covers reading it.
  */

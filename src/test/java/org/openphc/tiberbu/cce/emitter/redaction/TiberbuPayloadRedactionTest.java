@@ -8,7 +8,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityResolver;
+import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityExtractor;
 import org.openphc.tiberbu.cce.emitter.fhir.ClinicalEventTimeExtractor;
 import org.openphc.tiberbu.cce.emitter.fhir.FacilityDetails;
 import org.openphc.tiberbu.cce.emitter.fhir.FhirResourceParser;
@@ -37,7 +37,7 @@ class TiberbuPayloadRedactionTest {
     private final ClinicalDataRedactor redactor =
             new ClinicalDataRedactor(new ClinicalDataRedactionProperties(true, null), new SimpleMeterRegistry());
     private final FhirResourceParser fhirResourceParser = new FhirResourceParser(FhirContext.forR4());
-    private final BundleFacilityResolver bundleFacilityResolver = new BundleFacilityResolver(OBJECT_MAPPER);
+    private final BundleFacilityExtractor bundleFacilityExtractor = new BundleFacilityExtractor(OBJECT_MAPPER);
     private final ClinicalEventTimeExtractor clinicalEventTimeExtractor =
             new ClinicalEventTimeExtractor(new SimpleMeterRegistry());
     private final FhirResourceTypeDetector resourceTypeDetector = new FhirResourceTypeDetector();
@@ -48,14 +48,14 @@ class TiberbuPayloadRedactionTest {
 
     private Redacted redact(String resourceJson) throws Exception {
         JsonNode original = OBJECT_MAPPER.readTree(resourceJson);
-        FacilityDetails facilityBefore = bundleFacilityResolver.resolveFromNode(original);
+        FacilityDetails facilityBefore = bundleFacilityExtractor.extractFromNode(original);
         OffsetDateTime timeBefore = clinicalEventTimeExtractor.extract(resourceTypeDetector.detect(original), original);
 
         JsonNode redacted = redactor.redact(original.deepCopy());
         String redactedJson = OBJECT_MAPPER.writeValueAsString(redacted);
         IBaseResource reparsed = fhirResourceParser.parse(redactedJson); // throws if no longer valid FHIR R4
         assertThat(reparsed).isNotNull();
-        return new Redacted(redacted, facilityBefore, bundleFacilityResolver.resolveFromNode(redacted),
+        return new Redacted(redacted, facilityBefore, bundleFacilityExtractor.extractFromNode(redacted),
                 timeBefore, clinicalEventTimeExtractor.extract(resourceTypeDetector.detect(redacted), redacted));
     }
 
