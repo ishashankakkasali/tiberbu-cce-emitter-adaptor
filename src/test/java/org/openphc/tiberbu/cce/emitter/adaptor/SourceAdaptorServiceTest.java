@@ -14,7 +14,7 @@ import org.openphc.tiberbu.cce.emitter.cloudevents.CloudEventEnvelopeBuilder;
 import org.openphc.tiberbu.cce.emitter.cloudevents.EventIdGenerator;
 import org.openphc.tiberbu.cce.emitter.config.EmitterProperties;
 import org.openphc.tiberbu.cce.emitter.fhir.BundleEntryExtractor;
-import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityResolver;
+import org.openphc.tiberbu.cce.emitter.fhir.BundleFacilityExtractor;
 import org.openphc.tiberbu.cce.emitter.fhir.FhirResourceParser;
 import org.openphc.tiberbu.cce.emitter.fhir.PatientIdExtractor;
 import org.openphc.tiberbu.cce.emitter.filter.FacilityFilter;
@@ -60,7 +60,7 @@ class SourceAdaptorServiceTest {
                 new BundleEntryExtractor(JsonMapper.builder().build()),
                 new FhirResourceParser(FhirContext.forR4()),
                 new PatientIdExtractor(),
-                new BundleFacilityResolver(JsonMapper.builder().build()),
+                new BundleFacilityExtractor(JsonMapper.builder().build()),
                 new FacilityFilter(FacilityFilterProperties.of(List.of(allowedFacilityIds)), new SimpleMeterRegistry()),
                 new CloudEventEnvelopeBuilder(new EventIdGenerator(), JsonMapper.builder().build(), productionRedactor()),
                 JsonMapper.builder().build(),
@@ -267,7 +267,7 @@ class SourceAdaptorServiceTest {
 
         @Test
         @DisplayName("every event of a bundle gets the first Organization's ID, named only by that reference's own display")
-        void everyEventGetsTheFirstKenyaShrFacilityReference() {
+        void everyEventGetsTheFirstOrganizationReference() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist();
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
@@ -320,7 +320,7 @@ class SourceAdaptorServiceTest {
     }
 
     @Nested
-    @DisplayName("facility filter — Organizations checked first, then Locations; the first match is stamped")
+    @DisplayName("facility filter — only the bundle's facility (first Organization, else first Location) is checked")
     class FacilityFilterOnEveryFacility {
 
         /**
@@ -338,25 +338,24 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001 + Location FID-234 → forwarded with FID-234 and its name")
-        void onlyFidMatchesStampsTheFid() {
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001 + Location FID-234 → SKIPPED: only the Organization is checked")
+        void unlistedOrganizationSkipsEvenWhenLocationIsListed() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
                     inboundRequestWithBody(bundleNamingKenyaShrAndFid("KE-SHRF-0001", "FID-234")));
 
-            // the Organization KE-SHRF-0001 is not listed, so the scan moves on to the Location FID-234,
-            // which is → both entries admitted, both stamped with FID-234
-            assertThat(bundleEntryResults).hasSize(2).allMatch(BundleEntryResult::isReadyToForward);
+            // the bundle's facility is the Organization KE-SHRF-0001; the listed Location FID-234 is never checked
+            assertThat(bundleEntryResults).hasSize(2).noneMatch(BundleEntryResult::isReadyToForward);
             for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
-                assertThat(bundleEntryResult.cloudEventToForward().facilityid()).isEqualTo("FID-234");
-                assertThat(bundleEntryResult.cloudEventToForward().facilityname()).isEqualTo("FACILITY FID-234");
+                assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
+                assertThat(bundleEntryResult.terminalResult().reason()).contains("KE-SHRF-0001");
             }
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-123 + Location FID-234 → forwarded with KE-SHRF-123 (Organization first)")
-        void bothMatchStampsTheOrganization() {
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-123 + Location FID-234 → forwarded with KE-SHRF-123 (the Organization)")
+        void listedOrganizationIsStamped() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
@@ -395,8 +394,8 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001 + Location FID-999 → every entry SKIPPED, both IDs named")
-        void skippedWhenNeitherIdIsListed() {
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001 + Location FID-999 → every entry SKIPPED, naming the Organization")
+        void skippedWhenOrganizationIsNotListed() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
@@ -406,7 +405,7 @@ class SourceAdaptorServiceTest {
             for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
                 assertThat(bundleEntryResult.isReadyToForward()).isFalse();
                 assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
-                assertThat(bundleEntryResult.terminalResult().reason()).contains("KE-SHRF-0001,FID-999");
+                assertThat(bundleEntryResult.terminalResult().reason()).contains("facilityId='KE-SHRF-0001'");
             }
         }
 
@@ -426,7 +425,7 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], only Location FID-999 → every entry SKIPPED")
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], only Location FID-999 → every entry SKIPPED (the Location is the facility)")
         void skippedWhenOnlyLocationIsNotListed() {
             String procedureEntryNamingLocation = """
                     {"resource": {"resourceType": "Procedure", "id": "proc-1", "status": "completed",

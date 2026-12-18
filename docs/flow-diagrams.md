@@ -67,7 +67,7 @@ sequenceDiagram
 
     loop Each candidate entry, independently
         Svc->>Svc: parse resource, extract patient id (facility resolved once per bundle)
-        Svc->>Svc: FacilityFilter.selectAdmittedFacility(resolved bundle facility, sourceKey)
+        Svc->>Svc: FacilityFilter.enforceFilter(bundle facility id, sourceKey)
         alt Denied by the filter
             Note over Svc: terminal BundleEntryResult — SKIPPED,<br/>this entry never reaches CloudEventEnvelopeBuilder
         else Passed (or no facility id to filter on)
@@ -134,9 +134,9 @@ flowchart TD
     C1 --> C2{"Any candidate entries remain,<br/>once every entry has been checked?"}
     C1b --> C2
     C2 -->|No| J
-    C2 -->|Yes| BF["Find the bundle's facility once:<br/>pass 1 — Organization/ IDs, stop at the first allowed<br/>pass 2 (only if none) — Location/ IDs, same way<br/>(any ID pattern, kept as sent)"]
+    C2 -->|Yes| BF["Find the bundle's facility once:<br/>pass 1 — the first Organization/ ID<br/>pass 2 (only if none) — the first Location/ ID<br/>(any ID pattern, kept as sent)"]
     BF --> D["Process each candidate entry independently<br/>(one entry's failure never affects another)"]
-    D --> E{"Per entry — did the bundle have an allowed ID?<br/>(no facility ID = pass)<br/>stamp that ID"}
+    D --> E{"Per entry — is the bundle's facility ID<br/>allowlisted? (no facility ID = pass)"}
 
     E -->|No| S["This entry: SKIPPED"]
     E -->|Yes| F["This entry: forward to Collector<br/>→ FORWARDED or FAILED"]

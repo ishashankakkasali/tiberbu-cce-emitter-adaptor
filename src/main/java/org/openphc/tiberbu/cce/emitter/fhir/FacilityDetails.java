@@ -1,10 +1,9 @@
 package org.openphc.tiberbu.cce.emitter.fhir;
 
 /**
- * One facility a bundle names — its ID and display name — as {@link
- * BundleFacilityResolver} collects them from the bundle's Organization and Location
- * references; the one the facility filter admits is stamped on every event of that
- * bundle. Mirrors the equivalent {@code
+ * A bundle's facility — its ID and display name — as {@link BundleFacilityExtractor}
+ * finds it: the first Organization reference, else the first Location reference.
+ * It is stamped on every event of that bundle. Mirrors the equivalent {@code
  * FacilityDetails} in cce-compliance-service's {@code
  * FacilityService.upsertFacility()}, which carries the same two values.
  *
