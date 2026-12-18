@@ -23,11 +23,11 @@ import java.time.OffsetDateTime;
  *                          {@code source} attribute
  * @param facilityId        the bundle's admitted facility ID, as {@code
  *                          FacilityFilter} chose it (first allowlisted,
- *                          KE-SHRF first), the same for every entry of one
+ *                          Organization first), the same for every entry of one
  *                          bundle; {@code null} when the bundle names no facility
  * @param facilityName      that facility's display name; {@code null} whenever
- *                          {@link #facilityId} is, and also when no reference
- *                          to that same facility ID carries a display
+ *                          {@link #facilityId} is, and also when the reference
+ *                          it was found on carries no display
  * @param correlationId     an adaptor-generated UUID, never {@code null}
  * @param eventTime         the adaptor's own processing time in UTC — never
  *                          {@code meta.timestamp} from the inbound envelope

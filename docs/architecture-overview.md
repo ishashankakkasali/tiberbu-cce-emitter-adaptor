@@ -158,7 +158,7 @@ org.openphc.tiberbu.cce.emitter/
 │   ├── BundleEntry.java                           #   (index, resourceJson, resourceType) for one extracted entry
 │   ├── ClinicalEventTimeExtractor.java            #   Clinical time of a resource — the same field per type the Collector and Matcher use
 │   ├── FhirResourceParser.java                    #   HAPI FHIR parse of one entry's resourceJson (fresh IParser per call)
-│   ├── BundleFacilityResolver.java                #   Every KE-SHRF and FID facility (ID + name) the bundle names, KE-SHRF first
+│   ├── BundleFacilityResolver.java                #   Two passes: first allowed Organization/ ID, else first allowed Location/ ID (+ name)
 │   ├── ParentResourceTypeRank.java                #   Parent-first rank enum: EPISODE_OF_CARE 0, ENCOUNTER 1, OTHER_RESOURCE 2 (lower forwarded first)
 │   ├── PatientIdExtractor.java                    #   Extract patient identifier from FHIR resources
 │   └── FhirResourceTypeDetector.java              #   resourceType of a resource → HAPI ResourceType
@@ -168,7 +168,7 @@ org.openphc.tiberbu.cce.emitter/
 │   └── ClinicalDataRedactionProperties.java       #   @ConfigurationProperties("cce.emitter.redaction") — "*" rule + one rule per resource type
 │
 ├── filter/                                        # Facility filter
-│   ├── FacilityFilter.java                        #   Spring bean: selectAdmittedFacility() — first allowlisted facility (KE-SHRF first); throws on deny, increments counter
+│   ├── FacilityFilter.java                        #   Spring bean: isFacilityAllowed() (the resolver's check); selectAdmittedFacility() — stamp, pass, or throw on deny + increment counter
 │   └── FacilityFilterProperties.java              #   @ConfigurationProperties("cce.emitter.facility-filter")
 │
 ├── service/                                       # Business logic
@@ -244,7 +244,7 @@ Single `@Component` that reads `cce.emitter.source` config and transforms FHIR R
 | 1 | `InboundEventController` | Receives HTTP POST, creates `InboundRequest`, delegates to `InboundEventService`, maps the returned `InboundOutcome` onto status + JSON body |
 | 2 | `InboundEventService.process()` | Orchestrates the full pipeline (steps 3–5), returns `InboundOutcome` |
 | 3 | `SourceAdaptorService.processBundleEntries()` | Parses `resource` as a FHIR Bundle, skips any entry whose `resourceType` is `Patient`, and iterates the remaining entries as candidate events |
-| 4 | `SourceAdaptorService.processBundleEntries()` | Collects the bundle's facilities once (`BundleFacilityResolver`), then per entry, independently: extracts patient identifier, applies the facility filter to every facility the bundle names — admitted on the first allowlisted one, KE-SHRF first, which is the facility stamped (a denial is a terminal SKIPPED outcome for that entry only, not an aborting exception), stamps `cce.emitter.source`, builds a `CloudEventDto` — returns `List<BundleEntryResult>`, one per candidate entry |
+| 4 | `SourceAdaptorService.processBundleEntries()` | Finds the bundle's facility once (`BundleFacilityResolver`: first allowed Organization ID, else first allowed Location ID), then per entry, independently: extracts patient identifier, applies the facility filter — admitted when an allowed ID was found (that one is stamped) or the bundle names no facility (a denial is a terminal SKIPPED outcome for that entry only, not an aborting exception), stamps `cce.emitter.source`, builds a `CloudEventDto` — returns `List<BundleEntryResult>`, one per candidate entry |
 | 5 | `CollectorForwardingService.forward()` | POSTs each CloudEvent to Collector via `RestClient`; `@Retryable` on 5xx |
 
 ## 8. External Interfaces

@@ -36,9 +36,9 @@ import java.util.UUID;
  * every candidate bundle entry either ready to forward, or already terminal
  * (facility-filtered, or failed).
  *
- * <p>Per bundle: resolve ONE facility from the {@code Organization/} and {@code
- * Location/} references to {@code KE-SHRF-} or {@code FID-} IDs anywhere in the
- * bundle ({@link BundleFacilityResolver}). Per entry:
+ * <p>Per bundle: find the facility — the first allowed {@code Organization/} ID,
+ * else the first allowed {@code Location/} ID ({@link BundleFacilityResolver}).
+ * Per entry:
  * parse the FHIR resource (E4), extract the patient identifier (E5), build
  * {@link SourceMetadata} with the bundle's facility (E6/E8), enforce the
  * facility filter on that facility (E7), then build the CloudEvent (E8). Entries
@@ -118,16 +118,15 @@ public class SourceAdaptorService {
         OffsetDateTime eventTime = OffsetDateTime.now(ZoneOffset.UTC); // adaptor's own processing time, never meta.timestamp
         String sourcePath = inboundRequest.getRequestPath();
 
-        // Every facility the bundle names, each with its own name, in priority order: KE-SHRF IDs
-        // ("Organization/KE-SHRF-…" or "Location/KE-SHRF-…") in bundle order, then FID IDs
-        // ("Organization/FID-…" or "Location/FID-…") in bundle order. The facility filter picks
-        // one of them per entry below.
-        // e.g. Location.managingOrganization → "Organization/KE-SHRF-85959216-F689-4BE5-9F92",
-        //      MedicationDispense.performer  → "Organization/FID-07-115028-8" "SANKURI HEALTH CENTRE"
-        //      → [FacilityDetails("KE-SHRF-85959216-F689-4BE5-9F92", null),
-        //         FacilityDetails("FID-07-115028-8", "SANKURI HEALTH CENTRE")]
-        // e.g. no KE-SHRF or FID reference anywhere → NONE (empty)
-        ResolvedBundleFacility resolvedBundleFacility = bundleFacilityResolver.resolveAllFromRequestBody(rawRequestBody);
+        // The bundle's facility, found once: pass 1 scans the "Organization/<id>" references and
+        // stops at the first ID the allowlist allows; only if none is allowed, pass 2 scans the
+        // "Location/<id>" references the same way. Any ID pattern, kept as sent.
+        // e.g. allowlist [FID-07-115028-8]: Organization KE-SHRF-85959216-F689-4BE5-9F92 (not
+        //      allowed), then Organization FID-07-115028-8 (allowed, stop)
+        //      → (FacilityDetails("FID-07-115028-8", "SANKURI HEALTH CENTRE"), [KE-SHRF-…, FID-07-115028-8])
+        // e.g. no Organization or Location reference anywhere → NONE
+        ResolvedBundleFacility resolvedBundleFacility =
+                bundleFacilityResolver.resolveFromRequestBody(rawRequestBody, facilityFilter::isFacilityAllowed);
 
         List<BundleEntryResult> bundleEntryResults = new ArrayList<>(bundleEntries.size());
         for (BundleEntry bundleEntry : bundleEntries) {
@@ -139,8 +138,8 @@ public class SourceAdaptorService {
 
     /**
      * Processes a single bundle entry through parsing, patient extraction,
-     * the facility filter (which picks the facility to stamp from every facility the bundle
-     * names), and CloudEvent building.
+     * the facility filter (which admits or skips the entry on the bundle's resolved facility),
+     * and CloudEvent building.
      *
      * <p>{@code patientId} is declared outside the try block on purpose:
      * if patient extraction itself throws, it's never assigned and stays
@@ -155,16 +154,15 @@ public class SourceAdaptorService {
         try {
             IBaseResource resource = fhirResourceParser.parse(bundleEntry.resourceJson());
             patientId = patientIdExtractor.extract(resource);
-            // The filter checks EVERY facility the bundle names against the allowlist and returns
-            // the one to stamp: the first allowlisted (KE-SHRF before FID); with no allowlist, or no
-            // facility, the first candidate (or none). Every entry of one bundle gets the same result.
-            // e.g. allowlist [KE-SHRF-123, FID-234], bundle [KE-SHRF-0001, FID-234] → FID-234
-            // e.g. allowlist [KE-SHRF-123, FID-234], bundle [KE-SHRF-123, FID-234]  → KE-SHRF-123
-            // e.g. allowlist [KE-SHRF-123, FID-234], bundle [KE-SHRF-0001, FID-999] → SKIPPED
+            // The filter turns the bundle's result into this entry's outcome: the allowed facility
+            // is stamped; no facility in the bundle passes with none; IDs checked but none allowed
+            // → SKIPPED. Every entry of one bundle gets the same result.
+            // e.g. allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001, Location FID-234 → FID-234
+            // e.g. allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-123, Location FID-234  → KE-SHRF-123
+            // e.g. allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001, Location FID-999 → SKIPPED
             FacilityDetails admittedFacility;
             try {
-                admittedFacility = facilityFilter.selectAdmittedFacility(
-                        resolvedBundleFacility.facilityCandidatesInPriorityOrder(), sourceIdentifier);
+                admittedFacility = facilityFilter.selectAdmittedFacility(resolvedBundleFacility, sourceIdentifier);
             } catch (FacilityFilterRejectedException filterDenied) {
                 // a denial is a terminal SKIPPED outcome for this entry, not an aborting exception
                 return BundleEntryResult.skipped(TransformationResult.skipped(

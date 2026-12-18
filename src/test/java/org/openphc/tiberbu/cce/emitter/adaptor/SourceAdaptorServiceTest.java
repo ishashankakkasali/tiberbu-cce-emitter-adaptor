@@ -266,7 +266,7 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("every event of a bundle gets the first KE-SHRF reference's ID, named from the next KE-SHRF display, never an FID display")
+        @DisplayName("every event of a bundle gets the first Organization's ID, named only by that reference's own display")
         void everyEventGetsTheFirstKenyaShrFacilityReference() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist();
 
@@ -277,7 +277,8 @@ class SourceAdaptorServiceTest {
             assertThat(bundleEntryResults).hasSize(3);
             for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
                 assertThat(bundleEntryResult.cloudEventToForward().facilityid()).isEqualTo(ALLOWED_ORGANIZATION_ID);
-                assertThat(bundleEntryResult.cloudEventToForward().facilityname()).isEqualTo("KIBWEZI SUB COUNTY HOSPITAL");
+                // the first reference to it (Consent) has no display; later displays are not read
+                assertThat(bundleEntryResult.cloudEventToForward().facilityname()).isNull();
             }
         }
 
@@ -287,17 +288,17 @@ class SourceAdaptorServiceTest {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(ALLOWED_ORGANIZATION_ID);
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
-                    envelope("trace-001", PATIENT_ENTRY, consentEntry("0030"), OBSERVATION_ENTRY)));
+                    envelope("trace-001", PATIENT_ENTRY, OBSERVATION_ENTRY)));
 
-            // the only Organization reference is "Organization/0030", neither KE-SHRF nor FID → no facility
+            // no Organization or Location reference anywhere → no facility
             assertThat(bundleEntryResults).allMatch(BundleEntryResult::isReadyToForward);
             assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityid()).isNull();
             assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityname()).isNull();
         }
 
         @Test
-        @DisplayName("a bundle naming only an FID carries that FID, and an FID allowlist admits it")
-        void fidOnlyBundleCarriesFidAndPassesFidAllowlist() {
+        @DisplayName("a bundle naming only a Location carries that Location's ID, and an allowlist holding it admits it")
+        void locationOnlyBundleCarriesLocationIdAndPassesAllowlist() {
             String allowedFid = "FID-37-119138-5";
             String procedureEntryNamingLocationFid = """
                     {"resource": {"resourceType": "Procedure", "id": "proc-1", "status": "completed",
@@ -309,7 +310,7 @@ class SourceAdaptorServiceTest {
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
                     envelope("trace-001", PATIENT_ENTRY, procedureEntryNamingLocationFid, OBSERVATION_ENTRY)));
 
-            // no KE-SHRF reference → the Location FID is the bundle's facility, for both events
+            // no Organization reference → the Location FID is the bundle's facility, for both events
             assertThat(bundleEntryResults).hasSize(2).allMatch(BundleEntryResult::isReadyToForward);
             for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
                 assertThat(bundleEntryResult.cloudEventToForward().facilityid()).isEqualTo(allowedFid);
@@ -319,12 +320,12 @@ class SourceAdaptorServiceTest {
     }
 
     @Nested
-    @DisplayName("facility filter — KE-SHRF and FID both checked; the matched one is stamped, KE-SHRF first")
+    @DisplayName("facility filter — Organizations checked first, then Locations; the first match is stamped")
     class FacilityFilterOnEveryFacility {
 
         /**
-         * A bundle naming the facility twice: Organization/{kenyaShrId} "FACILITY {kenyaShrId}" (Consent)
-         * and Location/{fid} "FACILITY {fid}" (Procedure).
+         * A bundle naming the facility twice: Organization/{kenyaShrId} "FACILITY {kenyaShrId}" (Consent,
+         * checked first) and Location/{fid} "FACILITY {fid}" (Procedure, checked after).
          */
         private String bundleNamingKenyaShrAndFid(String kenyaShrId, String locationFid) {
             String procedureEntryNamingLocationFid = """
@@ -337,14 +338,15 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], bundle KE-SHRF-0001 + FID-234 → forwarded with FID-234 and its name")
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001 + Location FID-234 → forwarded with FID-234 and its name")
         void onlyFidMatchesStampsTheFid() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
                     inboundRequestWithBody(bundleNamingKenyaShrAndFid("KE-SHRF-0001", "FID-234")));
 
-            // only FID-234 is listed → both entries admitted, both stamped with the matched FID
+            // the Organization KE-SHRF-0001 is not listed, so the scan moves on to the Location FID-234,
+            // which is → both entries admitted, both stamped with FID-234
             assertThat(bundleEntryResults).hasSize(2).allMatch(BundleEntryResult::isReadyToForward);
             for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
                 assertThat(bundleEntryResult.cloudEventToForward().facilityid()).isEqualTo("FID-234");
@@ -353,8 +355,8 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], bundle KE-SHRF-123 + FID-234 → forwarded with KE-SHRF-123 (priority)")
-        void bothMatchStampsTheKenyaShrId() {
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-123 + Location FID-234 → forwarded with KE-SHRF-123 (Organization first)")
+        void bothMatchStampsTheOrganization() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
@@ -368,8 +370,8 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("empty allowlist, bundle KE-SHRF-0001 + FID-999 → forwarded with KE-SHRF-0001 (first KE-SHRF)")
-        void inactiveFilterStampsTheFirstKenyaShrId() {
+        @DisplayName("empty allowlist, Organization KE-SHRF-0001 + Location FID-999 → forwarded with KE-SHRF-0001 (first Organization)")
+        void inactiveFilterStampsTheFirstOrganization() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist();
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(
@@ -380,7 +382,20 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("allowlist [KE-SHRF-123, FID-234], bundle KE-SHRF-0001 + FID-999 → every entry SKIPPED, both IDs named")
+        @DisplayName("allowlist [30500], Organization 30500 (a numeric ID, no KE-SHRF/FID pattern) → forwarded with 30500")
+        void numericOrganizationIdPassesWhenListed() {
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("30500");
+
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, consentEntryWithFacilityDisplay("30500", "Garasweyno Dispensary"))));
+
+            assertThat(bundleEntryResults).hasSize(1).allMatch(BundleEntryResult::isReadyToForward);
+            assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityid()).isEqualTo("30500");
+            assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityname()).isEqualTo("Garasweyno Dispensary");
+        }
+
+        @Test
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], Organization KE-SHRF-0001 + Location FID-999 → every entry SKIPPED, both IDs named")
         void skippedWhenNeitherIdIsListed() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
 
@@ -392,6 +407,41 @@ class SourceAdaptorServiceTest {
                 assertThat(bundleEntryResult.isReadyToForward()).isFalse();
                 assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
                 assertThat(bundleEntryResult.terminalResult().reason()).contains("KE-SHRF-0001,FID-999");
+            }
+        }
+
+        @Test
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], only Organization KE-SHRF-0001 → every entry SKIPPED")
+        void skippedWhenOnlyOrganizationIsNotListed() {
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
+
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, consentEntry("KE-SHRF-0001"), OBSERVATION_ENTRY)));
+
+            assertThat(bundleEntryResults).hasSize(2).noneMatch(BundleEntryResult::isReadyToForward);
+            for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
+                assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
+                assertThat(bundleEntryResult.terminalResult().reason()).contains("KE-SHRF-0001");
+            }
+        }
+
+        @Test
+        @DisplayName("allowlist [KE-SHRF-123, FID-234], only Location FID-999 → every entry SKIPPED")
+        void skippedWhenOnlyLocationIsNotListed() {
+            String procedureEntryNamingLocation = """
+                    {"resource": {"resourceType": "Procedure", "id": "proc-1", "status": "completed",
+                      "subject": {"reference": "Patient/%s"},
+                      "location": {"reference": "Location/FID-999", "display": "FACILITY 999"}}}"""
+                    .formatted(PATIENT_ID);
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist("KE-SHRF-123", "FID-234");
+
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, procedureEntryNamingLocation, OBSERVATION_ENTRY)));
+
+            assertThat(bundleEntryResults).hasSize(2).noneMatch(BundleEntryResult::isReadyToForward);
+            for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
+                assertThat(bundleEntryResult.terminalResult().outcome()).isEqualTo(TransformationResult.OUTCOME_SKIPPED);
+                assertThat(bundleEntryResult.terminalResult().reason()).contains("FID-999");
             }
         }
     }

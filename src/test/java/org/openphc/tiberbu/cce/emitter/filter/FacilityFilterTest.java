@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.openphc.tiberbu.cce.emitter.exception.FacilityFilterRejectedException;
 import org.openphc.tiberbu.cce.emitter.fhir.FacilityDetails;
+import org.openphc.tiberbu.cce.emitter.fhir.ResolvedBundleFacility;
 
 import java.util.List;
 
@@ -179,62 +180,65 @@ class FacilityFilterTest {
     }
 
     @Nested
-    @DisplayName("selectAdmittedFacility — the first allowlisted facility of the bundle, KE-SHRF before FID")
+    @DisplayName("selectAdmittedFacility — admit, pass or skip on what the resolver found in the bundle")
     class SelectAdmittedFacility {
 
-        private static final FacilityDetails KENYA_SHR_0001 = new FacilityDetails("KE-SHRF-0001", null);
-        private static final FacilityDetails KENYA_SHR_123 = new FacilityDetails("KE-SHRF-123", "FACILITY 123");
         private static final FacilityDetails FID_234 = new FacilityDetails("FID-234", "FACILITY 234");
-        private static final FacilityDetails FID_999 = new FacilityDetails("FID-999", "FACILITY 999");
 
         @Test
-        @DisplayName("only the FID is listed → the FID, with its own name")
-        void onlyFidMatches() {
-            assertThat(facilityFilter("KE-SHRF-123", "FID-234")
-                    .selectAdmittedFacility(List.of(KENYA_SHR_0001, FID_234), SOURCE)).isEqualTo(FID_234);
-        }
+        @DisplayName("the resolver found an allowed facility → that facility, with its own name")
+        void allowedFacilityIsStamped() {
+            ResolvedBundleFacility resolvedBundleFacility =
+                    new ResolvedBundleFacility(FID_234, List.of("KE-SHRF-0001", "FID-234"));
 
-        @Test
-        @DisplayName("only the KE-SHRF ID is listed → the KE-SHRF ID")
-        void onlyKenyaShrMatches() {
-            assertThat(facilityFilter("KE-SHRF-123", "FID-234")
-                    .selectAdmittedFacility(List.of(KENYA_SHR_123, FID_999), SOURCE)).isEqualTo(KENYA_SHR_123);
-        }
-
-        @Test
-        @DisplayName("both are listed → the KE-SHRF ID has priority")
-        void bothMatchKenyaShrWins() {
-            assertThat(facilityFilter("KE-SHRF-123", "FID-234")
-                    .selectAdmittedFacility(List.of(KENYA_SHR_123, FID_234), SOURCE)).isEqualTo(KENYA_SHR_123);
+            assertThat(facilityFilter("KE-SHRF-123", "FID-234").selectAdmittedFacility(resolvedBundleFacility, SOURCE))
+                    .isEqualTo(FID_234);
         }
 
         @Test
         @DisplayName("no facility in the bundle → passes with no facility")
         void noFacilityPasses() {
-            assertThat(facilityFilter("FID-234").selectAdmittedFacility(List.of(), SOURCE)).isNull();
+            assertThat(facilityFilter("FID-234").selectAdmittedFacility(ResolvedBundleFacility.NONE, SOURCE)).isNull();
         }
 
         @Test
-        @DisplayName("empty allowlist (filter off) → passes with the first candidate")
-        void inactiveFilterPassesWithFirstCandidate() {
-            assertThat(facilityFilter().selectAdmittedFacility(List.of(KENYA_SHR_0001, FID_999), SOURCE))
-                    .isEqualTo(KENYA_SHR_0001);
-        }
-
-        @Test
-        @DisplayName("neither is listed → rejected; the reason and the counter name every checked ID")
-        void neitherMatchesIsRejected() {
+        @DisplayName("IDs checked, none allowed → rejected; the reason and the counter name every checked ID")
+        void noneAllowedIsRejected() {
             SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
             FacilityFilter facilityFilter = new FacilityFilter(
                     FacilityFilterProperties.of(List.of("KE-SHRF-123", "FID-234")), meterRegistry);
+            ResolvedBundleFacility resolvedBundleFacility =
+                    new ResolvedBundleFacility(null, List.of("KE-SHRF-0001", "FID-999"));
 
             assertThatExceptionOfType(FacilityFilterRejectedException.class)
-                    .isThrownBy(() -> facilityFilter.selectAdmittedFacility(List.of(KENYA_SHR_0001, FID_999), SOURCE))
+                    .isThrownBy(() -> facilityFilter.selectAdmittedFacility(resolvedBundleFacility, SOURCE))
                     .satisfies(rejection -> assertThat(rejection.getFacilityId()).isEqualTo("KE-SHRF-0001,FID-999"));
 
             double filteredCount = meterRegistry.counter("tiberbu.cce.emitter.entries.filtered",
                     "source", SOURCE, "facility", "KE-SHRF-0001,FID-999", "reason", "NOT_IN_ALLOWLIST").count();
             assertThat(filteredCount).isEqualTo(1.0);
+        }
+    }
+
+    @Nested
+    @DisplayName("isFacilityAllowed — the check the resolver runs on each ID")
+    class IsFacilityAllowed {
+
+        @Test
+        @DisplayName("listed IDs are allowed, case ignored; others are not")
+        void listedIdsAllowed() {
+            FacilityFilter facilityFilter = facilityFilter("FID-234", "30500");
+
+            assertThat(facilityFilter.isFacilityAllowed("FID-234")).isTrue();
+            assertThat(facilityFilter.isFacilityAllowed("fid-234")).isTrue();
+            assertThat(facilityFilter.isFacilityAllowed("30500")).isTrue();
+            assertThat(facilityFilter.isFacilityAllowed("KE-SHRF-0001")).isFalse();
+        }
+
+        @Test
+        @DisplayName("empty allowlist (filter off) → every ID is allowed")
+        void inactiveFilterAllowsEveryId() {
+            assertThat(facilityFilter().isFacilityAllowed("KE-SHRF-0001")).isTrue();
         }
     }
 }
