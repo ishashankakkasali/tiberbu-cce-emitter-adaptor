@@ -2,13 +2,14 @@ package org.openphc.tiberbu.cce.emitter.fhir;
 
 /**
  * The facility ID and display name of one inbound bundle, resolved by {@link
- * BundleFacilityResolver} from the bundle's {@code Organization/KE-SHRF-} references
+ * BundleFacilityResolver} from the bundle's KE-SHRF and FID facility references
  * and stamped on every event of that bundle. Mirrors the equivalent {@code
  * FacilityDetails} in cce-compliance-service's {@code
  * FacilityService.upsertFacility()}, which carries the same two values.
  *
- * @param facilityId   the ID of the first {@code Organization/KE-SHRF-} reference in
- *                      the bundle, e.g. {@code KE-SHRF-85959216-F689-4BE5-9F92};
+ * @param facilityId   the ID of the first KE-SHRF reference (Organization or Location) in
+ *                      the bundle, e.g. {@code KE-SHRF-85959216-F689-4BE5-9F92}, else
+ *                      of the first FID reference, e.g. {@code FID-37-119138-5};
  *                      never {@code null} when this record itself is non-null
  *                      — {@link BundleFacilityResolver} returns {@code null}
  *                      outright rather than a record with a null id

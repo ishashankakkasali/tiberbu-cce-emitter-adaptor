@@ -47,11 +47,12 @@ import tools.jackson.databind.JsonNode;
  *                         {@code meta.timestamp}
  * @param datacontenttype  always {@code "application/fhir+json"}
  * @param facilityid       the bundle's facility from {@code
- *                         BundleFacilityResolver}: the first {@code
- *                         Organization/KE-SHRF-} reference anywhere in the
- *                         bundle, the same on every event of that bundle;
- *                         {@code null} when the bundle names no KE-SHRF
- *                         Organization
+ *                         BundleFacilityResolver}: the first Organization or
+ *                         Location reference to a {@code KE-SHRF-} ID anywhere
+ *                         in the bundle, else the first one to an {@code FID-}
+ *                         ID; the same on every
+ *                         event of that bundle; {@code null} when the bundle
+ *                         names neither
  * @param facilityname     the bundle's facility name from {@code
  *                         BundleFacilityResolver}, the first {@code display}
  *                         among the references to that same facility ID;

@@ -35,8 +35,9 @@ import java.util.UUID;
  * every candidate bundle entry either ready to forward, or already terminal
  * (facility-filtered, or failed).
  *
- * <p>Per bundle: resolve ONE facility from the {@code Organization/KE-SHRF-}
- * references anywhere in the bundle ({@link BundleFacilityResolver}). Per entry:
+ * <p>Per bundle: resolve ONE facility from the {@code Organization/} and {@code
+ * Location/} references to {@code KE-SHRF-} or {@code FID-} IDs anywhere in the
+ * bundle ({@link BundleFacilityResolver}). Per entry:
  * parse the FHIR resource (E4), extract the patient identifier (E5), build
  * {@link SourceMetadata} with the bundle's facility (E6/E8), enforce the
  * facility filter on that facility (E7), then build the CloudEvent (E8). Entries
@@ -116,14 +117,16 @@ public class SourceAdaptorService {
         OffsetDateTime eventTime = OffsetDateTime.now(ZoneOffset.UTC); // adaptor's own processing time, never meta.timestamp
         String sourcePath = inboundRequest.getRequestPath();
 
-        // One facility for the whole bundle: the first "Organization/KE-SHRF-…" reference found in
-        // any entry; Organization references to any other ID (e.g. "Organization/FID-07-115028-8")
-        // are ignored.
+        // One facility for the whole bundle: the first KE-SHRF reference ("Organization/KE-SHRF-…"
+        // or "Location/KE-SHRF-…") found in any entry; only when there is none, the first FID
+        // reference ("Organization/FID-…" or "Location/FID-…").
         // e.g. Location.managingOrganization → "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A",
         //      MedicationRequest.performer   → same ID, display "GARISSA COUNTY REFERRAL HOSPITAL"
         //      → FacilityDetails("KE-SHRF-B333FEBC-94EA-40DF-A89A", "GARISSA COUNTY REFERRAL HOSPITAL"),
         //      stamped on the MedicationRequest event AND every other event in this bundle;
-        //      null when no entry names a KE-SHRF Organization (e.g. a Procedure bundle naming only a Location)
+        // e.g. a Procedure bundle naming only "Location/FID-37-119138-5" "ESHIKHUYU DISPENSARY"
+        //      → FacilityDetails("FID-37-119138-5", "ESHIKHUYU DISPENSARY");
+        //      null when no entry names a KE-SHRF or FID facility
         FacilityDetails bundleFacility = bundleFacilityResolver.resolveFromRequestBody(rawRequestBody);
 
         List<BundleEntryResult> bundleEntryResults = new ArrayList<>(bundleEntries.size());

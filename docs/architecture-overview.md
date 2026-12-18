@@ -158,7 +158,7 @@ org.openphc.tiberbu.cce.emitter/
 │   ├── BundleEntry.java                           #   (index, resourceJson, resourceType) for one extracted entry
 │   ├── ClinicalEventTimeExtractor.java            #   Clinical time of a resource — the same field per type the Collector and Matcher use
 │   ├── FhirResourceParser.java                    #   HAPI FHIR parse of one entry's resourceJson (fresh IParser per call)
-│   ├── BundleFacilityResolver.java                #   Facility ID + name: the first Organization/KE-SHRF- reference anywhere in the bundle
+│   ├── BundleFacilityResolver.java                #   Facility ID + name: first Organization/ or Location/KE-SHRF- reference in the bundle, else first …/FID-
 │   ├── ParentResourceTypeRank.java                #   Parent-first rank enum: EPISODE_OF_CARE 0, ENCOUNTER 1, OTHER_RESOURCE 2 (lower forwarded first)
 │   ├── PatientIdExtractor.java                    #   Extract patient identifier from FHIR resources
 │   └── FhirResourceTypeDetector.java              #   resourceType of a resource → HAPI ResourceType

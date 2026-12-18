@@ -24,7 +24,7 @@ import java.time.OffsetDateTime;
  * @param facilityId        the bundle's facility ID from {@code
  *                          BundleFacilityResolver}, the same for every entry
  *                          of one bundle; {@code null} when the bundle names
- *                          no KE-SHRF Organization
+ *                          no KE-SHRF or FID facility
  * @param facilityName      the bundle's facility display name from {@code
  *                          BundleFacilityResolver}; {@code null} whenever
  *                          {@link #facilityId} is, and also when no reference

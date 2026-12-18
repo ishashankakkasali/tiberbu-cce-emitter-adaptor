@@ -282,17 +282,39 @@ class SourceAdaptorServiceTest {
         }
 
         @Test
-        @DisplayName("a bundle naming no KE-SHRF Organization forwards its events with no facility, even under an active filter")
-        void bundleWithoutKenyaShrFacilityPassesActiveFilter() {
+        @DisplayName("a bundle naming no facility reference forwards its events with no facility, even under an active filter")
+        void bundleWithoutFacilityReferencePassesActiveFilter() {
             SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(ALLOWED_ORGANIZATION_ID);
 
             List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
-                    envelope("trace-001", PATIENT_ENTRY, consentEntry("FID-07-115028-8"), OBSERVATION_ENTRY)));
+                    envelope("trace-001", PATIENT_ENTRY, consentEntry("0030"), OBSERVATION_ENTRY)));
 
-            // the only Organization reference is "Organization/FID-07-115028-8", which is not KE-SHRF → no facility
+            // the only Organization reference is "Organization/0030", neither KE-SHRF nor FID → no facility
             assertThat(bundleEntryResults).allMatch(BundleEntryResult::isReadyToForward);
             assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityid()).isNull();
             assertThat(bundleEntryResults.get(0).cloudEventToForward().facilityname()).isNull();
+        }
+
+        @Test
+        @DisplayName("a bundle naming only an FID carries that FID, and an FID allowlist admits it")
+        void fidOnlyBundleCarriesFidAndPassesFidAllowlist() {
+            String allowedFid = "FID-37-119138-5";
+            String procedureEntryNamingLocationFid = """
+                    {"resource": {"resourceType": "Procedure", "id": "proc-1", "status": "completed",
+                      "subject": {"reference": "Patient/%s"},
+                      "location": {"reference": "Location/%s", "display": "ESHIKHUYU DISPENSARY"}}}"""
+                    .formatted(PATIENT_ID, allowedFid);
+            SourceAdaptorService sourceAdaptorService = sourceAdaptorServiceWithAllowlist(allowedFid);
+
+            List<BundleEntryResult> bundleEntryResults = sourceAdaptorService.processBundleEntries(inboundRequestWithBody(
+                    envelope("trace-001", PATIENT_ENTRY, procedureEntryNamingLocationFid, OBSERVATION_ENTRY)));
+
+            // no KE-SHRF reference → the Location FID is the bundle's facility, for both events
+            assertThat(bundleEntryResults).hasSize(2).allMatch(BundleEntryResult::isReadyToForward);
+            for (BundleEntryResult bundleEntryResult : bundleEntryResults) {
+                assertThat(bundleEntryResult.cloudEventToForward().facilityid()).isEqualTo(allowedFid);
+                assertThat(bundleEntryResult.cloudEventToForward().facilityname()).isEqualTo("ESHIKHUYU DISPENSARY");
+            }
         }
     }
 

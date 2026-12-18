@@ -134,7 +134,7 @@ flowchart TD
     C1 --> C2{"Any candidate entries remain,<br/>once every entry has been checked?"}
     C1b --> C2
     C2 -->|No| J
-    C2 -->|Yes| BF["Resolve the bundle's facility once:<br/>first Organization/KE-SHRF- reference in any entry"]
+    C2 -->|Yes| BF["Resolve the bundle's facility once:<br/>first Organization/ or Location/KE-SHRF- reference,<br/>else first Organization/ or Location/FID- reference"]
     BF --> D["Process each candidate entry independently<br/>(one entry's failure never affects another)"]
     D --> E{"Per entry — bundle facility passes the filter?<br/>(no facility ID = pass)"}
 

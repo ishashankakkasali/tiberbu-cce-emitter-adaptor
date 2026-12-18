@@ -16,9 +16,10 @@ import java.io.InputStream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * {@link BundleFacilityResolver}: one facility per bundle, from the first {@code
- * Organization/KE-SHRF-} reference anywhere in it, with the name taken from the first reference
- * to that same ID that carries a display. Organization references to any other ID are ignored.
+ * {@link BundleFacilityResolver}: one facility per bundle — the first {@code Organization/} or
+ * {@code Location/} reference to a {@code KE-SHRF-} ID anywhere in it, or, when there is none,
+ * the first one to an {@code FID-} ID — named by the first display on a reference to that same
+ * ID. Every other reference is ignored.
  */
 class BundleFacilityResolverTest {
 
@@ -91,9 +92,10 @@ class BundleFacilityResolverTest {
         }
 
         @Test
-        @DisplayName("an Organization reference to a non-KE-SHRF ID is ignored, even when it comes first")
-        void nonKenyaShrFacilityIdIsIgnored() {
-            // FID first in bundle order, KE-SHRF later: the KE-SHRF reference is the facility
+        @DisplayName("KE-SHRF wins over an FID, even when the FID comes first")
+        void kenyaShrFacilityWinsOverEarlierFid() {
+            // FID first in bundle order, KE-SHRF later: the KE-SHRF reference is still the facility,
+            // and the FID's display names a different ID, so the name is null
             String requestBody = envelopeWithEntryResources(
                     """
                     {"resourceType": "MedicationDispense", "id": "38a6360daea10628",
@@ -107,9 +109,10 @@ class BundleFacilityResolverTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"Organization/FID-07-114932-2", "Organization/0030", "Organization/SHRF-85959216", "Organization/XKE-SHRF-1"})
-        @DisplayName("a bundle whose only Organization reference is not KE-SHRF resolves to null")
-        void onlyNonKenyaShrFacilityIdResolvesToNull(String organizationReference) {
+        @ValueSource(strings = {"Organization/0030", "Organization/SHRF-85959216", "Organization/XKE-SHRF-1",
+                "Organization/XFID-07-1", "Location/0030", "Location/XKE-SHRF-1"})
+        @DisplayName("a bundle whose only reference is neither KE-SHRF (Organization) nor FID resolves to null")
+        void onlyUnrecognisedFacilityIdResolvesToNull(String organizationReference) {
             String requestBody = envelopeWithEntryResources("""
                     {"resourceType": "Composition", "id": "comp-1",
                      "custodian": {"reference": "%s", "display": "KAMUTHE HEALTH CENTRE"}}""".formatted(organizationReference));
@@ -129,6 +132,86 @@ class BundleFacilityResolverTest {
         }
 
         @Test
+        @DisplayName("no KE-SHRF reference → an Organization FID is the facility, named by its display")
+        void organizationFidUsedWhenNoKenyaShrFacility() {
+            // the real Kamuthe Composition sample
+            String requestBody = envelopeWithEntryResources("""
+                    {"resourceType": "Composition", "id": "comp-1",
+                     "custodian": {"reference": "Organization/FID-07-114932-2", "display": "KAMUTHE HEALTH CENTRE"}}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody))
+                    .isEqualTo(new FacilityDetails("FID-07-114932-2", "KAMUTHE HEALTH CENTRE"));
+        }
+
+        @Test
+        @DisplayName("no KE-SHRF reference → a Location FID is the facility, named by its display")
+        void locationFidUsedWhenNoKenyaShrFacility() {
+            // the real Eshikhuyu Procedure sample
+            String requestBody = envelopeWithEntryResources("""
+                    {"resourceType": "Procedure", "id": "proc-1", "status": "completed",
+                     "location": {"reference": "Location/FID-37-119138-5", "display": "ESHIKHUYU DISPENSARY"}}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody))
+                    .isEqualTo(new FacilityDetails("FID-37-119138-5", "ESHIKHUYU DISPENSARY"));
+        }
+
+        @Test
+        @DisplayName("with several FIDs and no KE-SHRF, the first FID in bundle order wins, Location or Organization")
+        void firstFidWinsWhenNoKenyaShrFacility() {
+            String requestBody = envelopeWithEntryResources(
+                    """
+                    {"resourceType": "Procedure", "id": "proc-1",
+                     "location": {"reference": "Location/FID-23-118271-1", "display": "LOMIL DISPENSARY"}}""",
+                    """
+                    {"resourceType": "Composition", "id": "comp-1",
+                     "custodian": {"reference": "Organization/FID-07-114932-2", "display": "KAMUTHE HEALTH CENTRE"}}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody))
+                    .isEqualTo(new FacilityDetails("FID-23-118271-1", "LOMIL DISPENSARY"));
+        }
+
+        @Test
+        @DisplayName("a Location KE-SHRF reference is a KE-SHRF facility, its ID kept as sent, and wins over an FID")
+        void locationKenyaShrFacilityCountsAndKeepsItsId() {
+            String requestBody = envelopeWithEntryResources("""
+                    {"resourceType": "Encounter", "id": "enc-1",
+                     "location": [{"location": {"reference": "Location/FID-07-115028-8", "display": "SANKURI HEALTH CENTRE"}},
+                                  {"location": {"reference": "Location/KE-SHRF-85959216-F689-4BE5-9F92-location",
+                                                "display": "SANKURI HEALTH CENTRE LOCATION"}}]}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody)).isEqualTo(new FacilityDetails(
+                    "KE-SHRF-85959216-F689-4BE5-9F92-location", "SANKURI HEALTH CENTRE LOCATION"));
+        }
+
+        @Test
+        @DisplayName("the first KE-SHRF reference wins whether it is a Location or an Organization")
+        void firstKenyaShrFacilityWinsAcrossLocationAndOrganization() {
+            // the Location's "-location" ID differs from its Organization's, so the Organization's
+            // display does not name it
+            String requestBody = envelopeWithEntryResources(
+                    """
+                    {"resourceType": "Encounter", "id": "enc-1",
+                     "location": [{"location": {"reference": "Location/KE-SHRF-85959216-F689-4BE5-9F92-location"}}]}""",
+                    """
+                    {"resourceType": "Consent", "id": "consent-1",
+                     "organization": [{"reference": "Organization/KE-SHRF-85959216-F689-4BE5-9F92", "display": "SANKURI HEALTH CENTRE"}]}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody))
+                    .isEqualTo(new FacilityDetails("KE-SHRF-85959216-F689-4BE5-9F92-location", null));
+        }
+
+        @Test
+        @DisplayName("the FID prefix is matched case-insensitively, the ID kept as sent")
+        void fidPrefixIgnoresCase() {
+            String requestBody = envelopeWithEntryResources("""
+                    {"resourceType": "Procedure", "id": "proc-1",
+                     "location": {"reference": "Location/fid-37-119138-5"}}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody).facilityId())
+                    .isEqualTo("fid-37-119138-5");
+        }
+
+        @Test
         @DisplayName("every entry counts, including Patient, and references inside extensions")
         void patientAndExtensionReferencesCount() {
             String patientFirst = envelopeWithEntryResources("""
@@ -144,14 +227,15 @@ class BundleFacilityResolverTest {
         }
 
         @Test
-        @DisplayName("Location, Practitioner, contained and absolute references are not Organization references")
-        void nonOrganizationReferencesAreSkipped() {
+        @DisplayName("Practitioner, contained and absolute references are not facility references")
+        void nonFacilityReferencesAreSkipped() {
             String requestBody = envelopeWithEntryResources("""
                     {"resourceType": "Procedure", "id": "proc-1",
-                     "location": {"reference": "Location/FID-37-119138-5"},
+                     "location": {"reference": "#contained-location"},
                      "performer": [{"actor": {"reference": "Practitioner/KE-SHRPR-E569D57C-24E1-4D5C-89F6"}},
                                    {"actor": {"reference": "#contained-org"}},
-                                   {"actor": {"reference": "https://example.org/fhir/Organization/KE-SHRF-00000000-0000-0000-0000"}}]}""");
+                                   {"actor": {"reference": "https://example.org/fhir/Organization/KE-SHRF-00000000-0000-0000-0000"}},
+                                   {"actor": {"reference": "https://example.org/fhir/Location/FID-00-000000-0"}}]}""");
 
             assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody)).isNull();
         }
@@ -209,22 +293,37 @@ class BundleFacilityResolverTest {
         }
 
         @Test
-        @DisplayName("a display on a non-KE-SHRF Organization reference is never used as the name")
-        void nameNeverFromNonKenyaShrFacilityReference() {
-            // the real Sankuri MedicationDispense sample: only the FID reference carries a display
+        @DisplayName("a display on an FID reference is never the name of a KE-SHRF facility")
+        void nameNeverFromFidWhenFacilityIsKenyaShr() {
+            // the real Sankuri MedicationDispense sample: KE-SHRF is the facility, but only the FID
+            // reference carries a display
             String requestBody = envelopeWithEntryResources(
                     """
                     {"resourceType": "Location", "id": "KE-SHRF-85959216-F689-4BE5-9F92-location",
                      "managingOrganization": {"reference": "Organization/KE-SHRF-85959216-F689-4BE5-9F92"}}""",
                     """
                     {"resourceType": "MedicationDispense", "id": "38a6360daea10628",
-                     "performer": [{"actor": {"reference": "Organization/FID-07-115028-8", "display": "SANKURI HEALTH CENTRE"}}]}""",
+                     "performer": [{"actor": {"reference": "Organization/FID-07-115028-8", "display": "SANKURI HEALTH CENTRE"}}],
+                     "location": {"reference": "Location/FID-07-115028-8"}}""",
                     """
                     {"resourceType": "Provenance", "id": "prov-1",
                      "agent": [{"onBehalfOf": {"reference": "Organization/KE-SHRF-85959216-F689-4BE5-9F92"}}]}""");
 
             assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody))
                     .isEqualTo(new FacilityDetails("KE-SHRF-85959216-F689-4BE5-9F92", null));
+        }
+
+        @Test
+        @DisplayName("an FID facility takes its name from a Location or an Organization reference to the same ID")
+        void fidNameFromLocationOrOrganizationWithSameId() {
+            // the Location reference comes first but has no display; the Organization one names it
+            String requestBody = envelopeWithEntryResources("""
+                    {"resourceType": "MedicationDispense", "id": "38a6360daea10628",
+                     "location": {"reference": "Location/FID-07-115028-8"},
+                     "performer": [{"actor": {"reference": "Organization/FID-07-115028-8", "display": "SANKURI HEALTH CENTRE"}}]}""");
+
+            assertThat(bundleFacilityResolver.resolveFromRequestBody(requestBody))
+                    .isEqualTo(new FacilityDetails("FID-07-115028-8", "SANKURI HEALTH CENTRE"));
         }
 
         @Test
@@ -277,10 +376,11 @@ class BundleFacilityResolverTest {
         }
 
         @Test
-        @DisplayName("a Procedure bundle naming only Location/FID-47-114751-8 resolves to null")
-        void capturedProcedureBundleHasNoOrganization() throws IOException {
+        @DisplayName("a Procedure bundle naming only Location/FID-47-114751-8 resolves to that FID and its display")
+        void capturedProcedureBundleResolvesToLocationFid() throws IOException {
             assertThat(bundleFacilityResolver.resolveFromRequestBody(
-                    capturedRequestBody("11-105036-Procedure-completed-b87317ce02.1-tiberbu-request.json"))).isNull();
+                    capturedRequestBody("11-105036-Procedure-completed-b87317ce02.1-tiberbu-request.json")))
+                    .isEqualTo(new FacilityDetails("FID-47-114751-8", "MBAGATHI COUNTY REFERRAL HOSPITAL"));
         }
 
         @Test

@@ -13,56 +13,68 @@ import java.util.Map;
 
 /**
  * Resolves ONE facility (ID and display name) for a whole inbound tibERbu bundle, by scanning
- * every entry of the bundle for {@code Organization/KE-SHRF-<id>} reference strings. The result
- * is attached to every CloudEvent built from that bundle.
+ * every entry of the bundle for facility references: {@code Organization/} or {@code Location/}
+ * references to a {@code KE-SHRF-<id>} or an {@code FID-<id>}. The result is attached to every
+ * CloudEvent built from that bundle.
  *
  * <p><b>Why the whole bundle, not one field per resource type.</b> tibERbu names the facility in
  * different places in different bundles: {@code Encounter.serviceProvider}, {@code
  * Consent.organization}, {@code Location.managingOrganization}, {@code
- * Provenance.agent[].onBehalfOf}, {@code MedicationDispense.performer[].actor}, and more. Many
- * clinical resources (Condition, Observation, MedicationRequest) carry no facility of their own,
- * but their bundle still does, on a sibling entry. Scanning the whole bundle gives every event
- * in it the same facility.
+ * Provenance.agent[].onBehalfOf}, {@code MedicationDispense.performer[].actor}, {@code
+ * Procedure.location}, and more. Many clinical resources (Condition, Observation,
+ * MedicationRequest) carry no facility of their own, but their bundle still does, on a sibling
+ * entry. Scanning the whole bundle gives every event in it the same facility.
+ *
+ * <p><b>Why two ID kinds.</b> tibERbu names one facility in two ways: a Kenya SHR facility ID
+ * ({@code KE-SHRF-85959216-F689-4BE5-9F92}) and a facility registry code ({@code
+ * FID-07-115028-8}). Some bundles carry only one of them.
  *
  * <p><b>The rule.</b>
  * <ol>
- *   <li>Every JSON object anywhere in the bundle whose {@code reference} string starts with
- *       {@code Organization/} is read, in document order (entry order, then field order within
- *       each entry). Every entry counts, Patient included, and so do references inside {@code
- *       extension}s. The facility ID is the text after {@code Organization/}, up to the next
- *       {@code /}.</li>
- *   <li>Only a facility ID starting with {@code KE-SHRF-} (case ignored) counts. Every other
- *       Organization reference, e.g. {@code Organization/FID-07-115028-8}, is ignored entirely:
- *       it gives neither the ID nor the name.</li>
- *   <li>The FIRST {@code KE-SHRF-} reference found is the bundle's facility.</li>
- *   <li>The facility name is that reference's {@code display}. When it has none, the {@code
- *       display} of the next reference to the SAME facility ID is used. A display on a reference
- *       to any other ID, KE-SHRF or not, is never used; when no reference to the same ID has
- *       one, the name is {@code null}.</li>
- *   <li>No {@code KE-SHRF-} Organization reference anywhere in the bundle → {@code null}: the
- *       events carry no facility.</li>
+ *   <li>Every JSON object anywhere in the bundle with a {@code reference} string is read, in
+ *       document order (entry order, then field order within each entry). Every entry counts,
+ *       Patient included, and so do references inside {@code extension}s. The ID is the text
+ *       after the resource type's {@code /}, up to the next {@code /}.</li>
+ *   <li>A reference is a facility reference only when it is one of (prefixes matched with case
+ *       ignored):
+ *       <ul>
+ *         <li>{@code Organization/KE-SHRF-…} or {@code Location/KE-SHRF-…} — a KE-SHRF facility
+ *             reference;</li>
+ *         <li>{@code Organization/FID-…} or {@code Location/FID-…} — an FID facility
+ *             reference.</li>
+ *       </ul>
+ *       Anything else is ignored entirely, e.g. {@code Organization/0030}, {@code
+ *       Practitioner/…}. The ID is kept exactly as sent: {@code
+ *       Location/KE-SHRF-85959216-F689-4BE5-9F92-location} gives {@code
+ *       KE-SHRF-85959216-F689-4BE5-9F92-location}, a different ID from its Organization's.</li>
+ *   <li>The facility ID is the FIRST KE-SHRF facility reference found (Organization or
+ *       Location). Only when the bundle has none is it the FIRST FID facility reference
+ *       (Organization or Location).</li>
+ *   <li>The facility name is the first {@code display} among the facility references (Organization
+ *       or Location) to that SAME ID. A display on a reference to any other ID is never used;
+ *       when no reference to the same ID has one, the name is {@code null}.</li>
+ *   <li>No facility reference anywhere in the bundle → {@code null}: the events carry no
+ *       facility.</li>
  * </ol>
  *
- * <p>Example 1 — a MedicationRequest bundle (abridged from a real tibERbu sample):
- * <pre>{@code
- * entry[4] Location.managingOrganization  → {"reference": "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A"}
- * entry[5] MedicationRequest.performer    → {"reference": "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A",
- *                                            "display": "GARISSA COUNTY REFERRAL HOSPITAL"}
- * entry[6] Provenance.agent[0].onBehalfOf → {"reference": "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A"}
- * }</pre>
- * resolves to {@code FacilityDetails("KE-SHRF-B333FEBC-94EA-40DF-A89A", "GARISSA COUNTY REFERRAL
- * HOSPITAL")}: the first reference wins the ID; it has no display, so the name comes from the
- * next reference to the same ID that has one.
- *
- * <p>Example 2 — a MedicationDispense bundle (abridged from a real tibERbu sample):
+ * <p>Example 1 — a MedicationDispense bundle (abridged from a real tibERbu sample) naming both
+ * ID kinds:
  * <pre>{@code
  * entry[4] Location.managingOrganization  → {"reference": "Organization/KE-SHRF-85959216-F689-4BE5-9F92"}
  * entry[5] MedicationDispense.performer[1].actor
  *                                         → {"reference": "Organization/FID-07-115028-8", "display": "SANKURI HEALTH CENTRE"}
+ * entry[5] MedicationDispense.location    → {"reference": "Location/FID-07-115028-8"}
  * entry[6] Provenance.agent[0].onBehalfOf → {"reference": "Organization/KE-SHRF-85959216-F689-4BE5-9F92"}
  * }</pre>
- * resolves to {@code FacilityDetails("KE-SHRF-85959216-F689-4BE5-9F92", null)}: the FID reference
- * is ignored, and neither KE-SHRF reference carries a display.
+ * resolves to {@code FacilityDetails("KE-SHRF-85959216-F689-4BE5-9F92", null)}: KE-SHRF wins over
+ * FID, and neither KE-SHRF reference carries a display (the FID's display names a different ID).
+ *
+ * <p>Example 2 — a Procedure bundle (abridged from a real tibERbu sample) naming only an FID:
+ * <pre>{@code
+ * entry[3] Procedure.location → {"reference": "Location/FID-37-119138-5", "display": "ESHIKHUYU DISPENSARY"}
+ * }</pre>
+ * resolves to {@code FacilityDetails("FID-37-119138-5", "ESHIKHUYU DISPENSARY")}: no KE-SHRF
+ * reference, so the first FID reference is the facility, named by its own display.
  */
 @Component
 public class BundleFacilityResolver {
@@ -75,14 +87,20 @@ public class BundleFacilityResolver {
     /** The FHIR Reference field holding the literal reference string, e.g. {@code "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A"}. */
     private static final String REFERENCE_FIELD = "reference";
 
-    /** The FHIR Reference field holding the human-readable name, e.g. {@code "EMBU COUNTY REFERRAL HOSPITAL"}. */
+    /** The FHIR Reference field holding the human-readable name, e.g. {@code "ESHIKHUYU DISPENSARY"}. */
     private static final String DISPLAY_FIELD = "display";
 
-    /** Only reference strings with exactly this prefix name a facility. */
+    /** Reference strings with this prefix may name a KE-SHRF or an FID facility. */
     private static final String ORGANIZATION_REFERENCE_PREFIX = "Organization/";
 
-    /** Only facility IDs with this prefix (case ignored) count, e.g. {@code KE-SHRF-85959216-F689-4BE5-9F92}. */
+    /** Reference strings with this prefix may name a KE-SHRF or an FID facility. */
+    private static final String LOCATION_REFERENCE_PREFIX = "Location/";
+
+    /** Kenya SHR facility IDs start with this (case ignored), e.g. {@code KE-SHRF-85959216-F689-4BE5-9F92}. */
     private static final String KENYA_SHR_FACILITY_ID_PREFIX = "KE-SHRF-";
+
+    /** Facility registry codes start with this (case ignored), e.g. {@code FID-07-115028-8}. */
+    private static final String FACILITY_REGISTRY_ID_PREFIX = "FID-";
 
     private final ObjectMapper objectMapper;
 
@@ -96,7 +114,7 @@ public class BundleFacilityResolver {
      * @param rawRequestBody the request body exactly as received, e.g. {@code {"meta": {...},
      *                       "resource": {"resourceType": "Bundle", "entry": [...]}}}
      * @return the bundle's facility, or {@code null} when the body is not JSON, has no {@code
-     *         resource} object, or names no {@code Organization/KE-SHRF-} reference anywhere
+     *         resource} object, or names no facility reference anywhere
      */
     public FacilityDetails resolveFromRequestBody(String rawRequestBody) {
         // Step 1: a blank body has nothing to scan.
@@ -131,147 +149,195 @@ public class BundleFacilityResolver {
      * resource.
      *
      * @param nodeToScan the JSON to scan, e.g. a Bundle node or one Consent resource node
-     * @return the facility from the first {@code Organization/KE-SHRF-} reference found, with its name
-     *         resolved as described on the class; {@code null} when there is none
+     * @return the facility chosen and named as described on the class; {@code null} when there is
+     *         no facility reference
      */
     public FacilityDetails resolveFromNode(JsonNode nodeToScan) {
-        // Step 1: collect every Organization/KE-SHRF- reference, in document order; other IDs
-        // (e.g. "Organization/FID-07-115028-8") are never collected.
-        // e.g. [OrganizationReference("KE-SHRF-B333FEBC-94EA-40DF-A89A", null),
-        //       OrganizationReference("KE-SHRF-B333FEBC-94EA-40DF-A89A", "GARISSA COUNTY REFERRAL HOSPITAL"),
-        //       OrganizationReference("KE-SHRF-B333FEBC-94EA-40DF-A89A", null)]
-        List<OrganizationReference> organizationReferencesInOrder = new ArrayList<>();
-        collectOrganizationReferences(nodeToScan, organizationReferencesInOrder);
+        // Step 1: collect every facility reference, in document order; any other reference
+        // (e.g. "Organization/0030", "Practitioner/…") is never collected.
+        // e.g. [FacilityReference("KE-SHRF-85959216-F689-4BE5-9F92", null, KENYA_SHR),
+        //       FacilityReference("FID-07-115028-8", "SANKURI HEALTH CENTRE", FACILITY_REGISTRY),
+        //       FacilityReference("FID-07-115028-8", null, FACILITY_REGISTRY),
+        //       FacilityReference("KE-SHRF-85959216-F689-4BE5-9F92", null, KENYA_SHR)]
+        List<FacilityReference> facilityReferencesInOrder = new ArrayList<>();
+        collectFacilityReferences(nodeToScan, facilityReferencesInOrder);
 
-        // Step 2: no KE-SHRF Organization reference anywhere → no facility for this bundle.
-        // e.g. a Procedure bundle naming only "Location/FID-37-119138-5"           → null
-        // e.g. a Composition bundle naming only "Organization/FID-07-114932-2"     → null
-        if (organizationReferencesInOrder.isEmpty()) {
+        // Step 2: choose the facility ID — the first KE-SHRF reference (Organization or Location);
+        // only when there is none, the first FID reference (Organization or Location).
+        // e.g. the list above                                         → "KE-SHRF-85959216-F689-4BE5-9F92"
+        // e.g. only "Location/FID-37-119138-5"                        → "FID-37-119138-5"
+        // e.g. "Location/KE-SHRF-85959216-F689-4BE5-9F92-location" first, then "Location/FID-07-115028-8"
+        //      → "KE-SHRF-85959216-F689-4BE5-9F92-location" (kept as sent)
+        String bundleFacilityId = firstFacilityIdOfKind(facilityReferencesInOrder, FacilityIdKind.KENYA_SHR);
+        if (bundleFacilityId == null) {
+            bundleFacilityId = firstFacilityIdOfKind(facilityReferencesInOrder, FacilityIdKind.FACILITY_REGISTRY);
+        }
+        if (bundleFacilityId == null) {
             return null;
         }
 
-        // Step 3: the first KE-SHRF reference found is the bundle's facility.
-        // e.g. → facility ID "KE-SHRF-B333FEBC-94EA-40DF-A89A"
-        OrganizationReference firstOrganizationReference = organizationReferencesInOrder.get(0);
-        String bundleFacilityId = firstOrganizationReference.facilityId();
+        // Step 3: the name — the first display on a reference (Organization or Location) to the
+        // SAME facility ID; a display on a reference to any other ID is never used.
+        // e.g. "FID-37-119138-5" → "ESHIKHUYU DISPENSARY" from its own Location reference
+        // e.g. "KE-SHRF-85959216-F689-4BE5-9F92" → null: only the FID-07-115028-8 reference has a display
+        String bundleFacilityName = firstDisplayNameForFacility(facilityReferencesInOrder, bundleFacilityId);
 
-        // Step 4: the name, from the first reference to the SAME facility ID that carries one;
-        // a display on a reference to any other ID is never used.
-        // e.g. the first reference has no display → "GARISSA COUNTY REFERRAL HOSPITAL" from the
-        //      next reference to KE-SHRF-B333FEBC-94EA-40DF-A89A
-        // e.g. no reference to KE-SHRF-85959216-F689-4BE5-9F92 has a display → null
-        String bundleFacilityName = firstDisplayNameForFacility(organizationReferencesInOrder, bundleFacilityId);
-
-        log.debug("Resolved bundle facility '{}' (name '{}') from {} KE-SHRF Organization reference(s)",
-                bundleFacilityId, bundleFacilityName, organizationReferencesInOrder.size());
+        log.debug("Resolved bundle facility '{}' (name '{}') from {} facility reference(s)",
+                bundleFacilityId, bundleFacilityName, facilityReferencesInOrder.size());
         return new FacilityDetails(bundleFacilityId, bundleFacilityName);
     }
 
     /**
-     * Walks {@code currentNode} depth-first and appends every KE-SHRF Organization reference it finds to
-     * {@code organizationReferencesInOrder}, in document order.
+     * Walks {@code currentNode} depth-first and appends every facility reference it finds to
+     * {@code facilityReferencesInOrder}, in document order.
      *
-     * @param currentNode                   the node being visited, e.g. one bundle entry, or the
-     *                                      {@code performer} array of a MedicationDispense
-     * @param organizationReferencesInOrder where found references are appended
+     * @param currentNode               the node being visited, e.g. one bundle entry, or the
+     *                                  {@code performer} array of a MedicationDispense
+     * @param facilityReferencesInOrder where found references are appended
      */
-    private void collectOrganizationReferences(JsonNode currentNode, List<OrganizationReference> organizationReferencesInOrder) {
+    private void collectFacilityReferences(JsonNode currentNode, List<FacilityReference> facilityReferencesInOrder) {
         if (currentNode.isObject()) {
-            // An object may itself be a FHIR Reference naming a KE-SHRF Organization.
-            // e.g. {"reference": "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A", "display": "GARISSA COUNTY REFERRAL HOSPITAL"}
-            OrganizationReference organizationReference = toOrganizationReference(currentNode);
-            if (organizationReference != null) {
-                organizationReferencesInOrder.add(organizationReference);
+            // An object may itself be a FHIR Reference naming a facility.
+            // e.g. {"reference": "Location/FID-37-119138-5", "display": "ESHIKHUYU DISPENSARY"}
+            FacilityReference facilityReference = toFacilityReference(currentNode);
+            if (facilityReference != null) {
+                facilityReferencesInOrder.add(facilityReference);
             }
             // Then descend into every field, in field order: a reference can sit at any depth.
             // e.g. "entry" → [0] → "resource" → "performer" → [0] → "actor"
             for (Map.Entry<String, JsonNode> childField : currentNode.properties()) {
-                collectOrganizationReferences(childField.getValue(), organizationReferencesInOrder);
+                collectFacilityReferences(childField.getValue(), facilityReferencesInOrder);
             }
         } else if (currentNode.isArray()) {
             // Arrays keep their order, so entry[3] is visited before entry[5].
             // e.g. "entry": [Practitioner, PractitionerRole, Patient, Organization, Location, MedicationDispense, Provenance]
             for (JsonNode arrayElement : currentNode) {
-                collectOrganizationReferences(arrayElement, organizationReferencesInOrder);
+                collectFacilityReferences(arrayElement, facilityReferencesInOrder);
             }
         }
         // Strings, numbers, booleans and nulls hold no references — nothing to do.
     }
 
     /**
-     * Reads one JSON object as a KE-SHRF Organization reference, when it is one.
+     * Reads one JSON object as a facility reference, when it is one.
      *
      * @param candidateReferenceNode a JSON object, e.g. {@code {"reference":
-     *                               "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A",
-     *                               "display": "GARISSA COUNTY REFERRAL HOSPITAL"}}
-     * @return the facility ID and display it names, e.g. {@code OrganizationReference(
-     *         "KE-SHRF-B333FEBC-94EA-40DF-A89A", "GARISSA COUNTY REFERRAL HOSPITAL")}; {@code null}
-     *         for any other object, including an Organization reference to a non-KE-SHRF ID
+     *                               "Location/FID-37-119138-5", "display": "ESHIKHUYU DISPENSARY"}}
+     * @return the facility ID, display and ID kind it names, e.g. {@code FacilityReference(
+     *         "FID-37-119138-5", "ESHIKHUYU DISPENSARY", FACILITY_REGISTRY)}; {@code null} for
+     *         any other object
      */
-    private static OrganizationReference toOrganizationReference(JsonNode candidateReferenceNode) {
-        // Step 1: only a string "reference" field can name an Organization.
+    private static FacilityReference toFacilityReference(JsonNode candidateReferenceNode) {
+        // Step 1: only a string "reference" field can name a facility.
         // e.g. {"reference": "Practitioner/KE-SHRPR-E569D57C-24E1-4D5C-89F6"} → read, but rejected in step 2
         JsonNode referenceValueNode = candidateReferenceNode.get(REFERENCE_FIELD);
         if (referenceValueNode == null || !referenceValueNode.isString()) {
             return null;
         }
 
-        // Step 2: the reference string must start with exactly "Organization/".
-        // e.g. "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A" → kept; "Location/FID-07-115028-8", "#org-1" → skipped
+        // Step 2: the reference string must start with exactly "Organization/" or "Location/".
+        // e.g. "Organization/KE-SHRF-…", "Location/KE-SHRF-…", "Location/FID-…" → kept;
+        //      "Practitioner/…", "#org-1" → skipped
         String referenceValue = referenceValueNode.asString().strip();
-        if (!referenceValue.startsWith(ORGANIZATION_REFERENCE_PREFIX)) {
+        boolean isOrganizationReference = referenceValue.startsWith(ORGANIZATION_REFERENCE_PREFIX);
+        boolean isLocationReference = referenceValue.startsWith(LOCATION_REFERENCE_PREFIX);
+        if (!isOrganizationReference && !isLocationReference) {
             return null;
         }
 
-        // Step 3: the facility ID is the text after the prefix, up to any further "/".
-        // e.g. "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A"            → "KE-SHRF-B333FEBC-94EA-40DF-A89A"
-        //      "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A/_history/2" → "KE-SHRF-B333FEBC-94EA-40DF-A89A"
-        String referenceValueAfterPrefix = referenceValue.substring(ORGANIZATION_REFERENCE_PREFIX.length());
+        // Step 3: the facility ID is the text after the resource type's "/", up to any further "/".
+        // e.g. "Organization/KE-SHRF-B333FEBC-94EA-40DF-A89A"   → "KE-SHRF-B333FEBC-94EA-40DF-A89A"
+        //      "Location/FID-07-115028-8/_history/2"            → "FID-07-115028-8"
+        //      "Location/KE-SHRF-85959216-F689-4BE5-9F92-location" → "KE-SHRF-85959216-F689-4BE5-9F92-location"
+        String referencePrefix = isOrganizationReference ? ORGANIZATION_REFERENCE_PREFIX : LOCATION_REFERENCE_PREFIX;
+        String referenceValueAfterPrefix = referenceValue.substring(referencePrefix.length());
         int nextSlashIndex = referenceValueAfterPrefix.indexOf('/');
         String facilityId = (nextSlashIndex >= 0
                 ? referenceValueAfterPrefix.substring(0, nextSlashIndex)
                 : referenceValueAfterPrefix).strip();
 
-        // Step 4: only a KE-SHRF facility ID counts (case ignored); any other ID, or nothing at
-        // all after "Organization/", is skipped.
-        // e.g. "KE-SHRF-B333FEBC-94EA-40DF-A89A" → kept; "FID-07-115028-8", "0030", "" → skipped
-        if (!facilityId.regionMatches(true, 0, KENYA_SHR_FACILITY_ID_PREFIX, 0, KENYA_SHR_FACILITY_ID_PREFIX.length())) {
+        // Step 4: classify the ID (case ignored), the same for an Organization or a Location;
+        // anything that is neither kind is skipped.
+        // e.g. "KE-SHRF-85959216-F689-4BE5-9F92"          → KENYA_SHR
+        //      "KE-SHRF-85959216-F689-4BE5-9F92-location" → KENYA_SHR
+        //      "FID-37-119138-5"                          → FACILITY_REGISTRY
+        //      "0030", ""                                 → skipped
+        FacilityIdKind facilityIdKind;
+        if (startsWithIgnoringCase(facilityId, KENYA_SHR_FACILITY_ID_PREFIX)) {
+            facilityIdKind = FacilityIdKind.KENYA_SHR;
+        } else if (startsWithIgnoringCase(facilityId, FACILITY_REGISTRY_ID_PREFIX)) {
+            facilityIdKind = FacilityIdKind.FACILITY_REGISTRY;
+        } else {
             return null;
         }
 
         // Step 5: the display is the facility name; absent or blank means "no name on this one".
-        // e.g. {"display": "GARISSA COUNTY REFERRAL HOSPITAL"} → "GARISSA COUNTY REFERRAL HOSPITAL"; no display → null
+        // e.g. {"display": "ESHIKHUYU DISPENSARY"} → "ESHIKHUYU DISPENSARY"; no display → null
         JsonNode displayValueNode = candidateReferenceNode.get(DISPLAY_FIELD);
         String facilityDisplayName = displayValueNode != null && displayValueNode.isString()
                 && !displayValueNode.asString().isBlank()
                 ? displayValueNode.asString().strip()
                 : null;
-        return new OrganizationReference(facilityId, facilityDisplayName);
+        return new FacilityReference(facilityId, facilityDisplayName, facilityIdKind);
     }
 
     /**
-     * @param organizationReferencesInOrder every KE-SHRF Organization reference in the bundle, in order
-     * @param facilityId                    the facility whose name is wanted, e.g. {@code
-     *                                      "KE-SHRF-B333FEBC-94EA-40DF-A89A"}
-     * @return the first non-null display among references to {@code facilityId}; {@code null}
-     *         when none of them carries one
+     * @param candidateValue the value to test, e.g. {@code "fid-07-115028-8"}
+     * @param expectedPrefix the prefix, e.g. {@code "FID-"}
+     * @return whether {@code candidateValue} starts with {@code expectedPrefix}, case ignored
      */
-    private static String firstDisplayNameForFacility(List<OrganizationReference> organizationReferencesInOrder, String facilityId) {
-        for (OrganizationReference organizationReference : organizationReferencesInOrder) {
-            if (organizationReference.facilityId().equals(facilityId) && organizationReference.displayName() != null) {
-                return organizationReference.displayName();
+    private static boolean startsWithIgnoringCase(String candidateValue, String expectedPrefix) {
+        return candidateValue.regionMatches(true, 0, expectedPrefix, 0, expectedPrefix.length());
+    }
+
+    /**
+     * @param facilityReferencesInOrder every facility reference in the bundle, in order
+     * @param wantedFacilityIdKind      the kind wanted, e.g. {@link FacilityIdKind#KENYA_SHR}
+     * @return the ID of the first reference of that kind, e.g. {@code
+     *         "KE-SHRF-85959216-F689-4BE5-9F92"}; {@code null} when there is none
+     */
+    private static String firstFacilityIdOfKind(List<FacilityReference> facilityReferencesInOrder, FacilityIdKind wantedFacilityIdKind) {
+        for (FacilityReference facilityReference : facilityReferencesInOrder) {
+            if (facilityReference.facilityIdKind() == wantedFacilityIdKind) {
+                return facilityReference.facilityId();
             }
         }
         return null;
     }
 
     /**
-     * One {@code Organization/KE-SHRF-} reference found in the bundle.
-     *
-     * @param facilityId  the text after {@code Organization/}, e.g. {@code "KE-SHRF-B333FEBC-94EA-40DF-A89A"}
-     * @param displayName the reference's {@code display}, e.g. {@code "GARISSA COUNTY REFERRAL HOSPITAL"};
-     *                    {@code null} when absent or blank
+     * @param facilityReferencesInOrder every facility reference in the bundle, in order
+     * @param facilityId                the facility whose name is wanted, e.g. {@code
+     *                                  "FID-37-119138-5"}
+     * @return the first non-null display among references to {@code facilityId}, Organization or
+     *         Location; {@code null} when none of them carries one
      */
-    private record OrganizationReference(String facilityId, String displayName) {
+    private static String firstDisplayNameForFacility(List<FacilityReference> facilityReferencesInOrder, String facilityId) {
+        for (FacilityReference facilityReference : facilityReferencesInOrder) {
+            if (facilityReference.facilityId().equals(facilityId) && facilityReference.displayName() != null) {
+                return facilityReference.displayName();
+            }
+        }
+        return null;
+    }
+
+    /** The two ways tibERbu identifies a facility. */
+    private enum FacilityIdKind {
+        /** A Kenya SHR facility ID on an Organization or Location reference, e.g. {@code KE-SHRF-85959216-F689-4BE5-9F92}. */
+        KENYA_SHR,
+        /** A facility registry code on an Organization or Location reference, e.g. {@code FID-07-115028-8}. */
+        FACILITY_REGISTRY
+    }
+
+    /**
+     * One facility reference found in the bundle.
+     *
+     * @param facilityId     the text after {@code Organization/} or {@code Location/}, e.g. {@code
+     *                       "FID-37-119138-5"}
+     * @param displayName    the reference's {@code display}, e.g. {@code "ESHIKHUYU DISPENSARY"};
+     *                       {@code null} when absent or blank
+     * @param facilityIdKind which kind of ID it is, e.g. {@link FacilityIdKind#FACILITY_REGISTRY}
+     */
+    private record FacilityReference(String facilityId, String displayName, FacilityIdKind facilityIdKind) {
     }
 }
