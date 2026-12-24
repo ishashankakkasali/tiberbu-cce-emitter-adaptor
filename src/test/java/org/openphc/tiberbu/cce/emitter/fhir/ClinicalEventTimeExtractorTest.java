@@ -250,6 +250,35 @@ class ClinicalEventTimeExtractorTest {
         }
 
         @Test
+        void condition_usesRecordedDate_notWhenTheIllnessBegan() {
+            JsonNode data = json("""
+                    { "resourceType": "Condition",
+                      "onsetDateTime": "2026-12-10T08:00:00+03:00", "recordedDate": "2026-12-18T14:49:14+03:00" }
+                    """);
+            assertEquals(OffsetDateTime.of(2026, 12, 18, 11, 49, 14, 0, ZoneOffset.UTC),
+                    extractor.extract(ResourceType.Condition, data));
+        }
+
+        @Test
+        void condition_anOnsetLaterThanTheRecording_isNotUsed() {
+            JsonNode data = json("""
+                    { "resourceType": "Condition",
+                      "onsetDateTime": "2026-12-18T23:06:28+03:00", "recordedDate": "2026-12-18T14:49:14+03:00" }
+                    """);
+            assertEquals(OffsetDateTime.of(2026, 12, 18, 11, 49, 14, 0, ZoneOffset.UTC),
+                    extractor.extract(ResourceType.Condition, data));
+        }
+
+        @Test
+        void condition_withoutRecordedDate_usesOnset() {
+            JsonNode data = json("""
+                    { "resourceType": "Condition", "onsetDateTime": "2026-12-10T08:00:00+03:00" }
+                    """);
+            assertEquals(OffsetDateTime.of(2026, 12, 10, 5, 0, 0, 0, ZoneOffset.UTC),
+                    extractor.extract(ResourceType.Condition, data));
+        }
+
+        @Test
         void allergyIntolerance_prefersOnsetOverRecordedDate() {
             JsonNode data = json("""
                     { "resourceType": "AllergyIntolerance",
@@ -472,8 +501,8 @@ class ClinicalEventTimeExtractorTest {
             CANDIDATE_PATHS_IN_ORDER.put(ResourceType.MedicationDispense, List.of("whenHandedOver",
                     "whenPrepared"));
             CANDIDATE_PATHS_IN_ORDER.put(ResourceType.MedicationRequest, List.of("authoredOn"));
-            CANDIDATE_PATHS_IN_ORDER.put(ResourceType.Condition, List.of("onsetDateTime",
-                    "onsetPeriod.start", "recordedDate"));
+            CANDIDATE_PATHS_IN_ORDER.put(ResourceType.Condition, List.of("recordedDate",
+                    "onsetDateTime", "onsetPeriod.start"));
             CANDIDATE_PATHS_IN_ORDER.put(ResourceType.AllergyIntolerance, List.of("onsetDateTime",
                     "recordedDate", "lastOccurrence"));
             CANDIDATE_PATHS_IN_ORDER.put(ResourceType.ServiceRequest, List.of("occurrenceDateTime",

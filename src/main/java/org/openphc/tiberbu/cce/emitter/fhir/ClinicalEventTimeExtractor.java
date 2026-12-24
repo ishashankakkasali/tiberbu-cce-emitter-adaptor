@@ -62,6 +62,11 @@ public class ClinicalEventTimeExtractor {
      * carries {@code verification[].verificationDate}, when the patient confirmed it, which is the time
      * of the verification. So a verified Consent resolves to its verification date, and a proposed one,
      * which has none, to its {@code dateTime}.
+     *
+     * <p>A Condition's {@code onset[x]} is when the illness began, which FHIR allows to be an estimate and
+     * which can fall days before the visit, or even after it. {@code recordedDate} is when the diagnosis
+     * was recorded, which is the time of the diagnosis itself. So a Condition resolves to its
+     * {@code recordedDate}, and only one without it to its onset.
      */
     private static final Map<ResourceType, List<TimeCandidate>> CANDIDATES = Map.ofEntries(
             Map.entry(ResourceType.Observation, List.of(
@@ -84,7 +89,7 @@ public class ClinicalEventTimeExtractor {
             Map.entry(ResourceType.MedicationRequest, List.of(
                     path("authoredOn"))),
             Map.entry(ResourceType.Condition, List.of(
-                    path("onsetDateTime"), path("onsetPeriod.start"), path("recordedDate"))),
+                    path("recordedDate"), path("onsetDateTime"), path("onsetPeriod.start"))),
             Map.entry(ResourceType.AllergyIntolerance, List.of(
                     path("onsetDateTime"), path("recordedDate"), path("lastOccurrence"))),
             Map.entry(ResourceType.ServiceRequest, List.of(
