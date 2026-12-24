@@ -66,7 +66,13 @@ public class ClinicalEventTimeExtractor {
      * <p>A Condition's {@code onset[x]} is when the illness began, which FHIR allows to be an estimate and
      * which can fall days before the visit, or even after it. {@code recordedDate} is when the diagnosis
      * was recorded, which is the time of the diagnosis itself. So a Condition resolves to its
-     * {@code recordedDate}, and only one without it to its onset.
+     * {@code recordedDate}, and only one without it to its onset. An AllergyIntolerance follows the same
+     * rule for the same reason.
+     *
+     * <p>A ServiceRequest's {@code occurrence[x]} is when the test or procedure is planned to happen, which
+     * can be days after it was ordered. {@code authoredOn} is when it was ordered, which is the time of the
+     * order itself. So a ServiceRequest resolves to its {@code authoredOn}, and only one without it to its
+     * planned time.
      */
     private static final Map<ResourceType, List<TimeCandidate>> CANDIDATES = Map.ofEntries(
             Map.entry(ResourceType.Observation, List.of(
@@ -91,9 +97,9 @@ public class ClinicalEventTimeExtractor {
             Map.entry(ResourceType.Condition, List.of(
                     path("recordedDate"), path("onsetDateTime"), path("onsetPeriod.start"))),
             Map.entry(ResourceType.AllergyIntolerance, List.of(
-                    path("onsetDateTime"), path("recordedDate"), path("lastOccurrence"))),
+                    path("recordedDate"), path("onsetDateTime"), path("lastOccurrence"))),
             Map.entry(ResourceType.ServiceRequest, List.of(
-                    path("occurrenceDateTime"), path("authoredOn"), path("occurrencePeriod.end"))),
+                    path("authoredOn"), path("occurrenceDateTime"), path("occurrencePeriod.end"))),
             Map.entry(ResourceType.Consent, List.of(
                     path("verification.verificationDate"), path("dateTime"))),
             Map.entry(ResourceType.DiagnosticReport, List.of(
